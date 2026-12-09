@@ -53,7 +53,7 @@ interface VaultDashboardProps {
   onOpenGenerator: () => void
   onOpenSettings: () => void
   onOpenCloudAuth: () => void
-  onEnableBiometric: () => Promise<void>
+  onEnableBiometric: (onStage?: (stage: string) => void) => Promise<void>
   onPullCloudLatest: () => Promise<void>
   onForcePushCloud: () => Promise<void>
   onRetrySync: () => Promise<void>
@@ -102,17 +102,20 @@ export function VaultDashboard({
   const [onlyAttention, setOnlyAttention] = useState(false)
   const [biometricBannerDismissed, setBiometricBannerDismissed] = useState(false)
   const [enablingBiometric, setEnablingBiometric] = useState(false)
+  const [biometricStage, setBiometricStage] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
 
   const handleQuickEnableBiometric = async () => {
     if (enablingBiometric) return
     setEnablingBiometric(true)
+    setBiometricStage('正在唤醒系统指纹...')
     try {
-      await onEnableBiometric()
+      await onEnableBiometric((stage) => setBiometricStage(stage))
     } catch {
       // 错误提示由 App 全局 Toast 展示
     } finally {
       setEnablingBiometric(false)
+      setBiometricStage(null)
     }
   }
 
@@ -314,7 +317,7 @@ export function VaultDashboard({
                 onClick={() => void handleQuickEnableBiometric()}
                 className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-zinc-800 text-zinc-950 text-xs font-semibold transition cursor-pointer"
               >
-                {enablingBiometric ? '等待系统验证...' : '立即开启'}
+                {enablingBiometric ? (biometricStage ?? '等待系统验证...') : '立即开启'}
               </button>
               <button
                 type="button"

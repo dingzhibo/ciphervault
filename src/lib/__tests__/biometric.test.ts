@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   getBiometricScope,
   isValidBiometricBinding,
+  unwrapBiometricSecretWithPrfKey,
   unwrapMasterPasswordWithPrfKey,
+  wrapBiometricSecretWithPrfKey,
   wrapMasterPasswordWithPrfKey,
 } from '../biometric'
 import { base64ToBytes, bytesToBase64 } from '../crypto'
@@ -81,5 +83,30 @@ describe('WebAuthn PRF biometric master password wrapping', () => {
       }),
     ).toBe(true)
     expect(isValidBiometricBinding({ version: 2 })).toBe(false)
+  })
+
+  it('wraps v2 secret with cachedSession and stays backward-compatible with legacy string bindings', async () => {
+    const prfKey = makePrfKey(0x7c)
+    const v2Wrapped = await wrapBiometricSecretWithPrfKey(
+      {
+        masterPassword: 'Master#Fast2026',
+        cachedSession: {
+          salt: 'c2FsdDEyMzQ1Njc4OTAxMg==',
+          iterations: 600_000,
+          rawKeyBase64: 'cmF3a2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY=',
+        },
+      },
+      prfKey,
+    )
+
+    const v2Unwrapped = await unwrapBiometricSecretWithPrfKey(v2Wrapped, prfKey)
+    expect(v2Unwrapped.masterPassword).toBe('Master#Fast2026')
+    expect(v2Unwrapped.cachedSession?.salt).toBe('c2FsdDEyMzQ1Njc4OTAxMg==')
+
+    // 旧版仅封装纯主密码字符串的绑定必须依然无缝可读
+    const legacyWrapped = await wrapMasterPasswordWithPrfKey('Legacy#Pass1', prfKey)
+    const legacyUnwrapped = await unwrapBiometricSecretWithPrfKey(legacyWrapped, prfKey)
+    expect(legacyUnwrapped.masterPassword).toBe('Legacy#Pass1')
+    expect(legacyUnwrapped.cachedSession).toBeUndefined()
   })
 })

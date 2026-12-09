@@ -6,9 +6,16 @@ const MIN_PBKDF2_ITERATIONS = 10_000
 const MAX_PBKDF2_ITERATIONS = 2_000_000
 const SALT_BYTES = 16
 const IV_BYTES = 12
+const AES_KEY_BYTES = 32
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+
+export interface DerivedVaultKeySession {
+  salt: string
+  iterations: number
+  rawKeyBase64: string
+}
 
 export function isWebCryptoSupported(): boolean {
   return (
@@ -38,11 +45,11 @@ export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
   return bytes
 }
 
-async function deriveAesKey(
+export async function deriveVaultKeyBytes(
   masterPassword: string,
   salt: Uint8Array<ArrayBuffer>,
   iterations: number,
-): Promise<CryptoKey> {
+): Promise<Uint8Array<ArrayBuffer>> {
   if (!isWebCryptoSupported()) {
     throw new Error('当前浏览器环境不支持 Web Crypto API（请使用 HTTPS 或 localhost 访问）')
   }
@@ -52,10 +59,10 @@ async function deriveAesKey(
     encoder.encode(masterPassword),
     { name: 'PBKDF2' },
     false,
-    ['deriveKey'],
+    ['deriveBits'],
   )
 
-  return globalThis.crypto.subtle.deriveKey(
+  const bits = await globalThis.crypto.subtle.deriveBits(
     {
       name: 'PBKDF2',
       salt,
@@ -63,10 +70,25 @@ async function deriveAesKey(
       hash: 'SHA-256',
     },
     keyMaterial,
-    {
-      name: 'AES-GCM',
-      length: 256,
-    },
+    AES_KEY_BYTES * 8,
+  )
+
+  const out = new Uint8Array(new ArrayBuffer(bits.byteLength))
+  out.set(new Uint8Array(bits))
+  return out
+}
+
+async function importRawAesKey(rawKeyBytes: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  if (!isWebCryptoSupported()) {
+    throw new Error('当前浏览器环境不支持 Web Crypto API（请使用 HTTPS 或 localhost 访问）')
+  }
+  if (rawKeyBytes.length !== AES_KEY_BYTES) {
+    throw new Error('派生密钥长度无效')
+  }
+  return globalThis.crypto.subtle.importKey(
+    'raw',
+    rawKeyBytes,
+    { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt'],
   )
@@ -156,26 +178,21 @@ function normalizePayload(raw: unknown): VaultPayload {
   }
 }
 
-export async function encryptVault(
+export async function encryptVaultWithDerivedSession(
   payload: VaultPayload,
-  masterPassword: string,
-  iterations: number = DEFAULT_PBKDF2_ITERATIONS,
+  session: DerivedVaultKeySession,
 ): Promise<EncryptedVaultEnvelope> {
-  if (!masterPassword || masterPassword.trim().length === 0) {
-    throw new Error('主密码不能为空')
-  }
   if (!isWebCryptoSupported()) {
     throw new Error('当前浏览器环境不支持 Web Crypto API（请使用 HTTPS 或 localhost 访问）')
   }
+  const rawKeyBytes = base64ToBytes(session.rawKeyBase64)
+  const key = await importRawAesKey(rawKeyBytes)
 
-  const salt = new Uint8Array(new ArrayBuffer(SALT_BYTES))
+  // 即使复用同一主密码与 salt，每次加密仍严格生成全新密码学随机 12 字节 IV
   const iv = new Uint8Array(new ArrayBuffer(IV_BYTES))
-  globalThis.crypto.getRandomValues(salt)
   globalThis.crypto.getRandomValues(iv)
 
-  const key = await deriveAesKey(masterPassword, salt, iterations)
   const plaintextBytes = encoder.encode(JSON.stringify(payload))
-
   const cipherBuffer = await globalThis.crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
     key,
@@ -185,43 +202,76 @@ export async function encryptVault(
   return {
     format: ENVELOPE_FORMAT,
     kdf: 'PBKDF2-SHA256',
-    iterations,
+    iterations: session.iterations,
     cipher: 'AES-256-GCM',
-    salt: bytesToBase64(salt),
+    salt: session.salt,
     iv: bytesToBase64(iv),
     ciphertext: bytesToBase64(new Uint8Array(cipherBuffer)),
     updatedAt: new Date().toISOString(),
   }
 }
 
-export async function decryptVault(
-  envelope: EncryptedVaultEnvelope,
+export async function createVaultWithSession(
+  payload: VaultPayload,
   masterPassword: string,
-): Promise<VaultPayload> {
-  if (!masterPassword) {
-    throw new Error('请输入主密码')
+  iterations: number = DEFAULT_PBKDF2_ITERATIONS,
+): Promise<{ envelope: EncryptedVaultEnvelope; session: DerivedVaultKeySession }> {
+  if (!masterPassword || masterPassword.trim().length === 0) {
+    throw new Error('主密码不能为空')
   }
+  if (!isWebCryptoSupported()) {
+    throw new Error('当前浏览器环境不支持 Web Crypto API（请使用 HTTPS 或 localhost 访问）')
+  }
+
+  const salt = new Uint8Array(new ArrayBuffer(SALT_BYTES))
+  globalThis.crypto.getRandomValues(salt)
+
+  const rawKeyBytes = await deriveVaultKeyBytes(masterPassword, salt, iterations)
+  const session: DerivedVaultKeySession = {
+    salt: bytesToBase64(salt),
+    iterations,
+    rawKeyBase64: bytesToBase64(rawKeyBytes),
+  }
+  const envelope = await encryptVaultWithDerivedSession(payload, session)
+  return { envelope, session }
+}
+
+export async function encryptVault(
+  payload: VaultPayload,
+  masterPassword: string,
+  iterations: number = DEFAULT_PBKDF2_ITERATIONS,
+): Promise<EncryptedVaultEnvelope> {
+  const { envelope } = await createVaultWithSession(payload, masterPassword, iterations)
+  return envelope
+}
+
+export async function decryptVaultWithDerivedSession(
+  envelope: EncryptedVaultEnvelope,
+  session: DerivedVaultKeySession,
+): Promise<VaultPayload> {
   if (!validateEnvelope(envelope)) {
     throw new Error('保险箱密文格式无效或已损坏')
   }
+  if (envelope.salt !== session.salt || envelope.iterations !== session.iterations) {
+    throw new Error('缓存密钥与当前密文盐值不匹配')
+  }
 
-  let salt: Uint8Array<ArrayBuffer>
   let iv: Uint8Array<ArrayBuffer>
   let ciphertext: Uint8Array<ArrayBuffer>
+  let rawKeyBytes: Uint8Array<ArrayBuffer>
   try {
-    salt = base64ToBytes(envelope.salt)
     iv = base64ToBytes(envelope.iv)
     ciphertext = base64ToBytes(envelope.ciphertext)
+    rawKeyBytes = base64ToBytes(session.rawKeyBase64)
   } catch {
     throw new Error('密文编码损坏，无法解析')
   }
 
-  if (salt.length < 8 || iv.length !== IV_BYTES || ciphertext.length < 16) {
+  if (iv.length !== IV_BYTES || ciphertext.length < 16) {
     throw new Error('密文参数长度不合法，可能已被篡改')
   }
 
-  const key = await deriveAesKey(masterPassword, salt, envelope.iterations)
-
+  const key = await importRawAesKey(rawKeyBytes)
   let plainBuffer: ArrayBuffer
   try {
     plainBuffer = await globalThis.crypto.subtle.decrypt(
@@ -240,6 +290,46 @@ export async function decryptVault(
     if (err instanceof Error) throw err
     throw new Error('保险箱明文内容解析失败')
   }
+}
+
+export async function unlockVaultAndGetSession(
+  envelope: EncryptedVaultEnvelope,
+  masterPassword: string,
+): Promise<{ payload: VaultPayload; session: DerivedVaultKeySession }> {
+  if (!masterPassword) {
+    throw new Error('请输入主密码')
+  }
+  if (!validateEnvelope(envelope)) {
+    throw new Error('保险箱密文格式无效或已损坏')
+  }
+
+  let salt: Uint8Array<ArrayBuffer>
+  try {
+    salt = base64ToBytes(envelope.salt)
+  } catch {
+    throw new Error('密文编码损坏，无法解析')
+  }
+
+  if (salt.length < 8) {
+    throw new Error('密文参数长度不合法，可能已被篡改')
+  }
+
+  const rawKeyBytes = await deriveVaultKeyBytes(masterPassword, salt, envelope.iterations)
+  const session: DerivedVaultKeySession = {
+    salt: envelope.salt,
+    iterations: envelope.iterations,
+    rawKeyBase64: bytesToBase64(rawKeyBytes),
+  }
+  const payload = await decryptVaultWithDerivedSession(envelope, session)
+  return { payload, session }
+}
+
+export async function decryptVault(
+  envelope: EncryptedVaultEnvelope,
+  masterPassword: string,
+): Promise<VaultPayload> {
+  const { payload } = await unlockVaultAndGetSession(envelope, masterPassword)
+  return payload
 }
 
 export async function computeEnvelopeFingerprint(

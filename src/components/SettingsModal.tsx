@@ -34,7 +34,7 @@ interface SettingsModalProps {
   onOpenCloudAuth: () => void
   onCloudSignOut: () => Promise<void>
   onPullCloudLatest: () => Promise<void>
-  onEnableBiometric: () => Promise<void>
+  onEnableBiometric: (onStage?: (stage: string) => void) => Promise<void>
   onDisableBiometric: () => void
   onUpdateAutoLock: (minutes: number) => Promise<void>
   onExportBackup: () => Promise<void>
@@ -66,6 +66,7 @@ export function SettingsModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const [biometricBusy, setBiometricBusy] = useState(false)
+  const [biometricStage, setBiometricStage] = useState<string | null>(null)
   const [biometricError, setBiometricError] = useState<string | null>(null)
   const [biometricSuccess, setBiometricSuccess] = useState<string | null>(null)
 
@@ -85,6 +86,22 @@ export function SettingsModal({
   const [deleteConfirmText, setDeleteConfirmText] = useState('')
   const [resetBusy, setResetBusy] = useState(false)
 
+  const handleEnableOrUpgradeBiometric = async () => {
+    setBiometricError(null)
+    setBiometricSuccess(null)
+    setBiometricBusy(true)
+    setBiometricStage('正在唤醒系统指纹 / 面容...')
+    try {
+      await onEnableBiometric((stage) => setBiometricStage(stage))
+      setBiometricSuccess('已开启极速指纹 / 面容一键解锁！下次按完指纹几毫秒即可进入。')
+    } catch (err) {
+      setBiometricError(err instanceof Error ? err.message : '开启指纹 / 面容解锁失败')
+    } finally {
+      setBiometricBusy(false)
+      setBiometricStage(null)
+    }
+  }
+
   const handleToggleBiometric = async () => {
     setBiometricError(null)
     setBiometricSuccess(null)
@@ -95,15 +112,7 @@ export function SettingsModal({
       return
     }
 
-    setBiometricBusy(true)
-    try {
-      await onEnableBiometric()
-      setBiometricSuccess('已成功开启本设备硬件级指纹 / 面容一键解锁！下次锁屏即可直接刷指纹进入。')
-    } catch (err) {
-      setBiometricError(err instanceof Error ? err.message : '开启指纹 / 面容解锁失败')
-    } finally {
-      setBiometricBusy(false)
-    }
+    await handleEnableOrUpgradeBiometric()
   }
 
   const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -222,26 +231,43 @@ export function SettingsModal({
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-zinc-200">
                     {biometricBinding
-                      ? '本设备已开启硬件级生物识别解锁'
+                      ? biometricBinding.fastUnlockReady
+                        ? '本设备已开启「极速」指纹 / 面容解锁'
+                        : '本设备已开启指纹解锁（可升级为极速模式）'
                       : biometricAvailable
                         ? '本设备支持指纹 / 面容 / Windows Hello 解锁'
                         : '当前浏览器未检测到平台生物识别认证器'}
                   </p>
                   <p className="text-[11px] text-zinc-500 leading-relaxed">
                     {biometricBinding
-                      ? `绑定于 ${new Date(biometricBinding.createdAt).toLocaleString('zh-CN')} · 主密码由安全芯片派生密钥加密，仅存本机且不上传云端。`
-                      : '仅用当前设备安全芯片通过 WebAuthn PRF 派生密钥加密封装主密码，绝不明文落盘。'}
+                      ? biometricBinding.fastUnlockReady
+                        ? `绑定于 ${new Date(biometricBinding.createdAt).toLocaleString('zh-CN')} · 已硬件缓存派生密钥，按完指纹跳过 60 万次哈希仅需几毫秒。`
+                        : `绑定于 ${new Date(biometricBinding.createdAt).toLocaleString('zh-CN')} · 旧版绑定每次仍需重跑 60 万次哈希，点击「升级极速模式」即可秒开。`
+                      : '仅用当前设备安全芯片通过 WebAuthn PRF 派生密钥加密封装，绝不明文落盘。'}
                   </p>
                 </div>
 
                 {biometricBinding ? (
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleBiometric()}
-                    className="shrink-0 px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/35 text-xs font-medium text-rose-300 transition cursor-pointer"
-                  >
-                    关闭并清除绑定
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {!biometricBinding.fastUnlockReady && (
+                      <button
+                        type="button"
+                        disabled={biometricBusy}
+                        onClick={() => void handleEnableOrUpgradeBiometric()}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-zinc-800 text-zinc-950 text-xs font-semibold transition cursor-pointer"
+                      >
+                        {biometricBusy ? (biometricStage ?? '升级中...') : '升级极速模式'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={biometricBusy}
+                      onClick={() => void handleToggleBiometric()}
+                      className="px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/35 text-xs font-medium text-rose-300 transition cursor-pointer"
+                    >
+                      关闭绑定
+                    </button>
+                  </div>
                 ) : (
                   <button
                     type="button"
@@ -250,7 +276,7 @@ export function SettingsModal({
                     className="shrink-0 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:cursor-not-allowed"
                   >
                     <ScanFace className="w-3.5 h-3.5" />
-                    {biometricBusy ? '等待系统验证...' : '立即开启'}
+                    {biometricBusy ? (biometricStage ?? '等待系统验证...') : '立即开启'}
                   </button>
                 )}
               </div>

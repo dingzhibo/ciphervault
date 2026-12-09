@@ -3,8 +3,12 @@ import {
   base64ToBytes,
   bytesToBase64,
   computeEnvelopeFingerprint,
+  createVaultWithSession,
   decryptVault,
+  decryptVaultWithDerivedSession,
   encryptVault,
+  encryptVaultWithDerivedSession,
+  unlockVaultAndGetSession,
   validateEnvelope,
 } from '../crypto'
 import type { VaultPayload } from '../../types/vault'
@@ -102,5 +106,33 @@ describe('zero-knowledge crypto engine', () => {
     const envelope = await encryptVault(samplePayload, 'FingerPrint#88', TEST_ITERATIONS)
     const fp = await computeEnvelopeFingerprint(envelope)
     expect(fp).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}$/)
+  })
+
+  it('reuses salt with fresh random iv via derived session and interoperates with password unlock', async () => {
+    const { envelope: env1, session } = await createVaultWithSession(
+      samplePayload,
+      'FastSession#2026',
+      TEST_ITERATIONS,
+    )
+
+    // 复用同一 session 快速加密新数据：salt 不变，但 iv 与密文必须全新随机
+    const updatedPayload: VaultPayload = {
+      ...samplePayload,
+      settings: { autoLockMinutes: 15 },
+    }
+    const env2 = await encryptVaultWithDerivedSession(updatedPayload, session)
+    expect(env2.salt).toBe(env1.salt)
+    expect(env2.iv).not.toBe(env1.iv)
+    expect(env2.ciphertext).not.toBe(env1.ciphertext)
+
+    // 1. 极速解密与普通主密码解密必须 100% 互通
+    expect(await decryptVaultWithDerivedSession(env2, session)).toEqual(updatedPayload)
+    const unlocked = await unlockVaultAndGetSession(env2, 'FastSession#2026')
+    expect(unlocked.payload).toEqual(updatedPayload)
+    expect(unlocked.session).toEqual(session)
+
+    // 2. salt 不匹配时必须拒绝用旧 session 解密
+    const otherEnv = await encryptVault(samplePayload, 'FastSession#2026', TEST_ITERATIONS)
+    await expect(decryptVaultWithDerivedSession(otherEnv, session)).rejects.toThrow('盐值不匹配')
   })
 })

@@ -9,8 +9,12 @@ import {
 } from './types/vault'
 import {
   computeEnvelopeFingerprint,
+  createVaultWithSession,
   decryptVault,
-  encryptVault,
+  decryptVaultWithDerivedSession,
+  encryptVaultWithDerivedSession,
+  unlockVaultAndGetSession,
+  type DerivedVaultKeySession,
 } from './lib/crypto'
 import {
   clearCloudVaultCache,
@@ -37,7 +41,7 @@ import {
   isPlatformBiometricAvailable,
   loadBiometricBinding,
   registerBiometricUnlock,
-  unlockMasterPasswordWithBiometric,
+  unlockSecretWithBiometric,
   type BiometricBindingRecord,
 } from './lib/biometric'
 import { getTodayDateString } from './lib/reminder'
@@ -78,6 +82,7 @@ export function App() {
   const [fingerprint, setFingerprint] = useState<string | null>(null)
   const [payload, setPayload] = useState<VaultPayload | null>(null)
   const masterPasswordRef = useRef<string | null>(null)
+  const derivedSessionRef = useRef<DerivedVaultKeySession | null>(null)
   const currentUserIdRef = useRef<string | null>(null)
 
   const [entryModalOpen, setEntryModalOpen] = useState(false)
@@ -110,6 +115,7 @@ export function App() {
   const lockVault = useCallback(
     (reason?: string) => {
       masterPasswordRef.current = null
+      derivedSessionRef.current = null
       setPayload(null)
       setEntryModalOpen(false)
       setEditingEntry(null)
@@ -305,7 +311,7 @@ export function App() {
     }
   }, [payload, lockVault])
 
-  // 统一持久化：纯本地写 localStorage；云同步模式先本地加密，再以乐观锁写入 Supabase
+  // 统一持久化：同主密码下复用 salt 与内存派生密钥（仅换新随机 IV，~3ms 极速加密）；改主密码时重算新 salt
   const persistPayload = useCallback(
     async (
       nextPayload: VaultPayload,
@@ -317,7 +323,16 @@ export function App() {
         throw new Error('保险箱已锁定，请重新解锁')
       }
 
-      const nextEnvelope = await encryptVault(nextPayload, pwd)
+      let nextEnvelope: EncryptedVaultEnvelope
+      const activeSession = !overridePassword ? derivedSessionRef.current : null
+
+      if (activeSession && (!envelope || envelope.salt === activeSession.salt)) {
+        nextEnvelope = await encryptVaultWithDerivedSession(nextPayload, activeSession)
+      } else {
+        const created = await createVaultWithSession(nextPayload, pwd)
+        nextEnvelope = created.envelope
+        derivedSessionRef.current = created.session
+      }
 
       if (!cloudUser) {
         saveEncryptedVault(nextEnvelope)
@@ -372,12 +387,15 @@ export function App() {
         return nextEnvelope
       }
     },
-    [cloudUser, cloudRevision, conflictRecord, showToast],
+    [cloudUser, cloudRevision, conflictRecord, envelope, showToast],
   )
 
   const handleCreateVault = async (masterPassword: string) => {
     const empty = createEmptyVaultPayload()
-    const createdEnvelope = await encryptVault(empty, masterPassword)
+    const { envelope: createdEnvelope, session } = await createVaultWithSession(
+      empty,
+      masterPassword,
+    )
 
     if (cloudUser) {
       const saved = await saveCloudVault(cloudUser.id, createdEnvelope, null)
@@ -387,6 +405,7 @@ export function App() {
         updatedAt: saved.updatedAt,
       })
       masterPasswordRef.current = masterPassword
+      derivedSessionRef.current = session
       setEnvelope(saved.envelope)
       setCloudRevision(saved.revision)
       setCloudSyncStatus('synced')
@@ -398,6 +417,7 @@ export function App() {
     saveEncryptedVault(createdEnvelope)
     setLocalLegacyVaultExists(true)
     masterPasswordRef.current = masterPassword
+    derivedSessionRef.current = session
     setEnvelope(createdEnvelope)
     setCloudSyncStatus('local')
     setPayload(empty)
@@ -408,8 +428,9 @@ export function App() {
     if (!envelope) {
       throw new Error('未找到加密保险箱数据')
     }
-    const decrypted = await decryptVault(envelope, masterPassword)
+    const { payload: decrypted, session } = await unlockVaultAndGetSession(envelope, masterPassword)
     masterPasswordRef.current = masterPassword
+    derivedSessionRef.current = session
     setPayload(decrypted)
     showToast(
       cloudUser
@@ -418,16 +439,22 @@ export function App() {
     )
   }
 
-  const handleEnableBiometric = async () => {
+  const handleEnableBiometric = async (onStage?: (stage: string) => void) => {
     const pwd = masterPasswordRef.current
     if (!pwd) {
       throw new Error('保险箱已锁定，请先解锁后再开启指纹 / 面容解锁')
     }
     try {
       const label = cloudUser?.email ?? 'CipherVault Local'
-      const record = await registerBiometricUnlock(currentBiometricScope, label, pwd)
+      const record = await registerBiometricUnlock(
+        currentBiometricScope,
+        label,
+        pwd,
+        derivedSessionRef.current ?? undefined,
+        onStage,
+      )
       setBiometricBinding(record)
-      showToast('已开启本设备指纹 / 面容一键解锁（WebAuthn PRF 硬件加密）')
+      showToast('已开启极速指纹 / 面容一键解锁（硬件缓存派生密钥，下次秒开）')
     } catch (err) {
       const message = err instanceof Error ? err.message : '开启指纹 / 面容解锁失败'
       showToast(message, 'info')
@@ -445,9 +472,43 @@ export function App() {
     if (!envelope) {
       throw new Error('未找到加密保险箱数据')
     }
-    const recoveredPassword = await unlockMasterPasswordWithBiometric(currentBiometricScope)
+    const { secret, biometricMs } = await unlockSecretWithBiometric(currentBiometricScope)
+    const decryptStart = performance.now()
+    const formatSec = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`)
+
+    // 极速路径：直接复用安全芯片解封出的 AES-256 派生密钥，彻底跳过 60 万次 PBKDF2
+    if (
+      secret.cachedSession &&
+      secret.cachedSession.salt === envelope.salt &&
+      secret.cachedSession.iterations === envelope.iterations
+    ) {
+      try {
+        const decrypted = await decryptVaultWithDerivedSession(envelope, secret.cachedSession)
+        const decryptMs = Math.max(1, Math.round(performance.now() - decryptStart))
+        masterPasswordRef.current = secret.masterPassword
+        derivedSessionRef.current = secret.cachedSession
+        setPayload(decrypted)
+        showToast(
+          `指纹极速解锁（系统验证 ${formatSec(biometricMs)} · 本地解密 ${decryptMs}ms）`,
+        )
+        return
+      } catch {
+        // 缓存校验未通过则回退走完整主密码解密核验
+      }
+    }
+
     try {
-      await handleUnlockVault(recoveredPassword)
+      const { payload: decrypted, session } = await unlockVaultAndGetSession(
+        envelope,
+        secret.masterPassword,
+      )
+      const decryptMs = Math.max(1, Math.round(performance.now() - decryptStart))
+      masterPasswordRef.current = secret.masterPassword
+      derivedSessionRef.current = session
+      setPayload(decrypted)
+      showToast(
+        `指纹解锁成功（系统验证 ${formatSec(biometricMs)} · 解密 ${formatSec(decryptMs)}，可在设置升级极速模式）`,
+      )
     } catch {
       // 如果硬件解出的旧主密码无法解开当前云端密文，说明主密码已在其他设备变更，安全清除过期绑定
       clearBiometricBinding(currentBiometricScope)
@@ -463,7 +524,10 @@ export function App() {
     masterPassword: string,
   ) => {
     // 强制先真实解密验证，通过后才允许覆盖本地或上传云端
-    const decrypted = await decryptVault(importedEnvelope, masterPassword)
+    const { payload: decrypted, session } = await unlockVaultAndGetSession(
+      importedEnvelope,
+      masterPassword,
+    )
 
     if (cloudUser) {
       const saved = await forceOverwriteCloudVault(
@@ -477,6 +541,7 @@ export function App() {
         updatedAt: saved.updatedAt,
       })
       masterPasswordRef.current = masterPassword
+      derivedSessionRef.current = session
       setEnvelope(saved.envelope)
       setCloudRevision(saved.revision)
       setCloudSyncStatus('synced')
@@ -489,6 +554,7 @@ export function App() {
     saveEncryptedVault(importedEnvelope)
     setLocalLegacyVaultExists(true)
     masterPasswordRef.current = masterPassword
+    derivedSessionRef.current = session
     setEnvelope(importedEnvelope)
     setPayload(decrypted)
     showToast(`密文校验通过，已恢复 ${decrypted.entries.length} 条账号记录`)
@@ -502,7 +568,7 @@ export function App() {
     if (!localEnv) {
       throw new Error('未找到本机旧版保险箱数据')
     }
-    const decrypted = await decryptVault(localEnv, masterPassword)
+    const { payload: decrypted, session } = await unlockVaultAndGetSession(localEnv, masterPassword)
     const saved = await saveCloudVault(cloudUser.id, localEnv, null)
     saveCloudVaultCache(cloudUser.id, {
       envelope: saved.envelope,
@@ -510,6 +576,7 @@ export function App() {
       updatedAt: saved.updatedAt,
     })
     masterPasswordRef.current = masterPassword
+    derivedSessionRef.current = session
     setEnvelope(saved.envelope)
     setCloudRevision(saved.revision)
     setCloudSyncStatus('synced')
@@ -549,7 +616,19 @@ export function App() {
       const pwd = masterPasswordRef.current
       if (pwd) {
         try {
-          const decrypted = await decryptVault(latest.envelope, pwd)
+          const cached = derivedSessionRef.current
+          let decrypted: VaultPayload
+          if (
+            cached &&
+            cached.salt === latest.envelope.salt &&
+            cached.iterations === latest.envelope.iterations
+          ) {
+            decrypted = await decryptVaultWithDerivedSession(latest.envelope, cached)
+          } else {
+            const res = await unlockVaultAndGetSession(latest.envelope, pwd)
+            decrypted = res.payload
+            derivedSessionRef.current = res.session
+          }
           setPayload(decrypted)
           setCloudSyncStatus('synced')
           showToast(`已拉取云端最新版 v${latest.revision}（共 ${decrypted.entries.length} 条记录）`)

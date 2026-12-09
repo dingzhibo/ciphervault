@@ -1,4 +1,9 @@
-import { base64ToBytes, bytesToBase64, isWebCryptoSupported } from './crypto'
+import {
+  base64ToBytes,
+  bytesToBase64,
+  isWebCryptoSupported,
+  type DerivedVaultKeySession,
+} from './crypto'
 
 const BIOMETRIC_STORAGE_PREFIX = 'ciphervault.biometric.v1.'
 const HKDF_INFO = 'ciphervault-biometric-wrap-v1'
@@ -22,6 +27,18 @@ export interface BiometricBindingRecord extends WrappedMasterSecret {
   prfSalt: string
   rpId: string
   createdAt: string
+  fastUnlockReady?: boolean
+}
+
+export interface BiometricUnlockedSecret {
+  masterPassword: string
+  cachedSession?: DerivedVaultKeySession
+}
+
+interface SerializedBiometricSecretV2 {
+  v: 2
+  masterPassword: string
+  cachedSession?: DerivedVaultKeySession
 }
 
 interface PrfEvalInput {
@@ -140,6 +157,20 @@ async function deriveWrappingAesKey(
   )
 }
 
+function isValidDerivedSession(raw: unknown): raw is DerivedVaultKeySession {
+  if (!raw || typeof raw !== 'object') return false
+  const obj = raw as Record<string, unknown>
+  return (
+    typeof obj.salt === 'string' &&
+    obj.salt.length > 0 &&
+    typeof obj.iterations === 'number' &&
+    Number.isInteger(obj.iterations) &&
+    obj.iterations >= 10_000 &&
+    typeof obj.rawKeyBase64 === 'string' &&
+    obj.rawKeyBase64.length > 0
+  )
+}
+
 export async function wrapMasterPasswordWithPrfKey(
   masterPassword: string,
   prfKeyBytes: Uint8Array<ArrayBuffer>,
@@ -168,6 +199,30 @@ export async function unwrapMasterPasswordWithPrfKey(
   wrapped: WrappedMasterSecret,
   prfKeyBytes: Uint8Array<ArrayBuffer>,
 ): Promise<string> {
+  const secret = await unwrapBiometricSecretWithPrfKey(wrapped, prfKeyBytes)
+  return secret.masterPassword
+}
+
+export async function wrapBiometricSecretWithPrfKey(
+  secret: BiometricUnlockedSecret,
+  prfKeyBytes: Uint8Array<ArrayBuffer>,
+): Promise<WrappedMasterSecret> {
+  if (!secret.masterPassword) {
+    throw new Error('主密码不能为空')
+  }
+
+  const payload: SerializedBiometricSecretV2 = {
+    v: 2,
+    masterPassword: secret.masterPassword,
+    cachedSession: secret.cachedSession,
+  }
+  return wrapMasterPasswordWithPrfKey(JSON.stringify(payload), prfKeyBytes)
+}
+
+export async function unwrapBiometricSecretWithPrfKey(
+  wrapped: WrappedMasterSecret,
+  prfKeyBytes: Uint8Array<ArrayBuffer>,
+): Promise<BiometricUnlockedSecret> {
   let hkdfSalt: Uint8Array<ArrayBuffer>
   let iv: Uint8Array<ArrayBuffer>
   let ciphertext: Uint8Array<ArrayBuffer>
@@ -184,19 +239,42 @@ export async function unwrapMasterPasswordWithPrfKey(
   }
 
   const aesKey = await deriveWrappingAesKey(prfKeyBytes, hkdfSalt)
+  let plainText: string
   try {
     const plainBuffer = await globalThis.crypto.subtle.decrypt(
       { name: 'AES-GCM', iv },
       aesKey,
       ciphertext,
     )
-    const password = decoder.decode(plainBuffer)
-    if (!password) {
+    plainText = decoder.decode(plainBuffer)
+    if (!plainText) {
       throw new Error('empty')
     }
-    return password
   } catch {
     throw new Error('硬件密钥校验失败，无法解开主密码，请改用主密码手动解锁')
+  }
+
+  // 解析新版 V2 结构（含极速派生密钥缓存）；若为旧版纯主密码字符串则自动向下兼容
+  try {
+    const parsed: unknown = JSON.parse(plainText)
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      (parsed as Record<string, unknown>).v === 2 &&
+      typeof (parsed as Record<string, unknown>).masterPassword === 'string'
+    ) {
+      const obj = parsed as SerializedBiometricSecretV2
+      return {
+        masterPassword: obj.masterPassword,
+        cachedSession: isValidDerivedSession(obj.cachedSession) ? obj.cachedSession : undefined,
+      }
+    }
+  } catch {
+    // 非 JSON 说明是旧版纯字符串主密码格式，直接兼容返回
+  }
+
+  return {
+    masterPassword: plainText,
   }
 }
 
@@ -289,6 +367,8 @@ export async function registerBiometricUnlock(
   scope: string,
   userLabel: string,
   masterPassword: string,
+  cachedSession?: DerivedVaultKeySession,
+  onStage?: (stage: string) => void,
 ): Promise<BiometricBindingRecord> {
   if (!masterPassword) {
     throw new Error('请先解锁保险箱再绑定指纹 / 面容解锁')
@@ -314,6 +394,7 @@ export async function registerBiometricUnlock(
   }
 
   try {
+    onStage?.('1/2 请在系统弹窗确认指纹 / 面容...')
     const credential = (await navigator.credentials.create({
       publicKey: {
         challenge: randomBytes(CHALLENGE_BYTES),
@@ -350,24 +431,28 @@ export async function registerBiometricUnlock(
 
     let prfKeyBytes: Uint8Array<ArrayBuffer>
     if (extOut.prf?.results?.first && extOut.prf.results.first.byteLength >= 16) {
-      // 现代浏览器（如新版 Chrome）在 create 阶段已直接返回 PRF 密钥，用户只需按 1 次指纹！
       prfKeyBytes = toCopyUint8Array(extOut.prf.results.first)
     } else if (extOut.prf?.enabled === false) {
       throw new Error(
         '当前设备浏览器或系统安全芯片暂不支持 WebAuthn PRF 硬件密钥派生，为保障零知识安全已拒绝开启（建议使用最新版 Chrome / Safari / Edge）',
       )
     } else {
-      // 部分平台（如部分 Safari / Android 版本）需在 create 后执行一次 get 以提取 PRF 密钥
+      onStage?.('2/2 请再次确认指纹以完成极速密钥绑定...')
       prfKeyBytes = await requestPrfOutputViaGet(rawIdBytes, prfSalt, rpId)
     }
 
-    const wrapped = await wrapMasterPasswordWithPrfKey(masterPassword, prfKeyBytes)
+    onStage?.('正在硬件加密封装...')
+    const wrapped = await wrapBiometricSecretWithPrfKey(
+      { masterPassword, cachedSession },
+      prfKeyBytes,
+    )
     const record: BiometricBindingRecord = {
       version: 1,
       credentialId: bytesToBase64(rawIdBytes),
       prfSalt: bytesToBase64(prfSalt),
       rpId,
       createdAt: new Date().toISOString(),
+      fastUnlockReady: Boolean(cachedSession),
       ...wrapped,
     }
 
@@ -378,18 +463,30 @@ export async function registerBiometricUnlock(
   }
 }
 
-export async function unlockMasterPasswordWithBiometric(scope: string): Promise<string> {
+export async function unlockSecretWithBiometric(
+  scope: string,
+): Promise<{ secret: BiometricUnlockedSecret; biometricMs: number }> {
   const record = loadBiometricBinding(scope)
   if (!record) {
     throw new Error('本设备尚未绑定指纹 / 面容解锁，请先用主密码进入并在设置中开启')
   }
 
+  const startedAt = performance.now()
   try {
     const credentialId = base64ToBytes(record.credentialId)
     const prfSalt = base64ToBytes(record.prfSalt)
     const prfKeyBytes = await requestPrfOutputViaGet(credentialId, prfSalt, record.rpId)
-    return await unwrapMasterPasswordWithPrfKey(record, prfKeyBytes)
+    const secret = await unwrapBiometricSecretWithPrfKey(record, prfKeyBytes)
+    return {
+      secret,
+      biometricMs: Math.max(1, Math.round(performance.now() - startedAt)),
+    }
   } catch (err) {
     throw formatWebAuthnError(err, '指纹 / 面容验证')
   }
+}
+
+export async function unlockMasterPasswordWithBiometric(scope: string): Promise<string> {
+  const { secret } = await unlockSecretWithBiometric(scope)
+  return secret.masterPassword
 }
