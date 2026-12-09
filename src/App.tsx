@@ -31,6 +31,15 @@ import {
   type CloudSyncStatus,
   type CloudVaultRecord,
 } from './lib/cloudVault'
+import {
+  clearBiometricBinding,
+  getBiometricScope,
+  isPlatformBiometricAvailable,
+  loadBiometricBinding,
+  registerBiometricUnlock,
+  unlockMasterPasswordWithBiometric,
+  type BiometricBindingRecord,
+} from './lib/biometric'
 import { getTodayDateString } from './lib/reminder'
 import { LockScreen } from './components/LockScreen'
 import { VaultDashboard } from './components/VaultDashboard'
@@ -76,6 +85,10 @@ export function App() {
   const [generatorOpen, setGeneratorOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [cloudAuthOpen, setCloudAuthOpen] = useState(false)
+  const [biometricAvailable, setBiometricAvailable] = useState(false)
+  const [biometricBinding, setBiometricBinding] = useState<BiometricBindingRecord | null>(() =>
+    loadBiometricBinding(getBiometricScope(null)),
+  )
   const [remainingLockSeconds, setRemainingLockSeconds] = useState<number | null>(null)
   const [toast, setToast] = useState<ToastMessage | null>(null)
 
@@ -210,6 +223,24 @@ export function App() {
       subscription.subscription.unsubscribe()
     }
   }, [loadCloudStateForUser, lockVault])
+
+  const currentBiometricScope = getBiometricScope(cloudUser?.id ?? null)
+
+  // 检测设备是否支持平台指纹 / 面容 / Windows Hello
+  useEffect(() => {
+    let active = true
+    void isPlatformBiometricAvailable().then((ok) => {
+      if (active) setBiometricAvailable(ok)
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // 当云账号作用域变化时，加载对应作用域的本机指纹绑定
+  useEffect(() => {
+    setBiometricBinding(loadBiometricBinding(currentBiometricScope))
+  }, [currentBiometricScope])
 
   // 计算密文短指纹
   useEffect(() => {
@@ -385,6 +416,46 @@ export function App() {
         ? `已解密云端保险箱 v${cloudRevision ?? 1}（共 ${decrypted.entries.length} 条记录）`
         : `已解密进入本地保险箱（共 ${decrypted.entries.length} 条记录）`,
     )
+  }
+
+  const handleEnableBiometric = async () => {
+    const pwd = masterPasswordRef.current
+    if (!pwd) {
+      throw new Error('保险箱已锁定，请先解锁后再开启指纹 / 面容解锁')
+    }
+    try {
+      const label = cloudUser?.email ?? 'CipherVault Local'
+      const record = await registerBiometricUnlock(currentBiometricScope, label, pwd)
+      setBiometricBinding(record)
+      showToast('已开启本设备指纹 / 面容一键解锁（WebAuthn PRF 硬件加密）')
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '开启指纹 / 面容解锁失败'
+      showToast(message, 'info')
+      throw err
+    }
+  }
+
+  const handleDisableBiometric = () => {
+    clearBiometricBinding(currentBiometricScope)
+    setBiometricBinding(null)
+    showToast('已关闭本设备指纹 / 面容解锁并清除绑定凭据', 'info')
+  }
+
+  const handleUnlockWithBiometric = async () => {
+    if (!envelope) {
+      throw new Error('未找到加密保险箱数据')
+    }
+    const recoveredPassword = await unlockMasterPasswordWithBiometric(currentBiometricScope)
+    try {
+      await handleUnlockVault(recoveredPassword)
+    } catch {
+      // 如果硬件解出的旧主密码无法解开当前云端密文，说明主密码已在其他设备变更，安全清除过期绑定
+      clearBiometricBinding(currentBiometricScope)
+      setBiometricBinding(null)
+      throw new Error(
+        '保险箱主密码已在其他设备变更，已自动清除过期指纹绑定，请先输入新主密码进入后重新开启',
+      )
+    }
   }
 
   const handleImportVault = async (
@@ -618,14 +689,20 @@ export function App() {
     await decryptVault(envelope, currentPassword)
     await persistPayload(payload, nextPassword)
     masterPasswordRef.current = nextPassword
+    if (biometricBinding) {
+      clearBiometricBinding(currentBiometricScope)
+      setBiometricBinding(null)
+    }
     showToast(
       cloudUser
-        ? '主密码已更换并同步至云端（其他设备下次解锁需使用新主密码）'
+        ? '主密码已更换并同步至云端（本机旧指纹绑定已自动失效，可按需重新开启）'
         : '主密码已更换并重新加密落盘',
     )
   }
 
   const handleResetVault = async () => {
+    clearBiometricBinding(currentBiometricScope)
+    setBiometricBinding(null)
     if (cloudUser) {
       await deleteCloudVault(cloudUser.id)
       clearCloudVaultCache(cloudUser.id)
@@ -723,6 +800,8 @@ export function App() {
           cloudLoadError={cloudLoadError}
           hasExistingVault={envelope !== null}
           hasLocalMigrationCandidate={localLegacyVaultExists}
+          biometricAvailable={biometricAvailable}
+          biometricEnabled={biometricBinding !== null}
           fingerprint={fingerprint}
           lastUpdatedAt={envelope?.updatedAt ?? null}
           onOpenCloudAuth={() => setCloudAuthOpen(true)}
@@ -732,6 +811,7 @@ export function App() {
           }}
           onCreateVault={handleCreateVault}
           onUnlockVault={handleUnlockVault}
+          onUnlockWithBiometric={handleUnlockWithBiometric}
           onImportVault={handleImportVault}
           onMigrateLocalToCloud={handleMigrateLocalToCloud}
         />
@@ -746,6 +826,8 @@ export function App() {
           cloudSyncStatus={cloudSyncStatus}
           syncErrorMessage={syncErrorMessage}
           conflictRemoteRevision={conflictRecord?.revision ?? null}
+          biometricAvailable={biometricAvailable}
+          biometricEnabled={biometricBinding !== null}
           onLock={() => lockVault('保险箱已锁定，内存明文已清空')}
           onOpenNewEntry={() => {
             setEditingEntry(null)
@@ -761,6 +843,7 @@ export function App() {
           onOpenGenerator={() => setGeneratorOpen(true)}
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenCloudAuth={() => setCloudAuthOpen(true)}
+          onEnableBiometric={handleEnableBiometric}
           onPullCloudLatest={handlePullCloudLatest}
           onForcePushCloud={handleForcePushCloud}
           onRetrySync={handleRetrySync}
@@ -795,10 +878,14 @@ export function App() {
           isCloudConfigured={isCloudSyncConfigured}
           cloudUserEmail={cloudUser?.email ?? null}
           cloudRevision={cloudRevision}
+          biometricAvailable={biometricAvailable}
+          biometricBinding={biometricBinding}
           onClose={() => setSettingsOpen(false)}
           onOpenCloudAuth={() => setCloudAuthOpen(true)}
           onCloudSignOut={handleCloudSignOut}
           onPullCloudLatest={handlePullCloudLatest}
+          onEnableBiometric={handleEnableBiometric}
+          onDisableBiometric={handleDisableBiometric}
           onUpdateAutoLock={handleUpdateAutoLock}
           onExportBackup={handleExportBackup}
           onImportBackup={handleImportVault}

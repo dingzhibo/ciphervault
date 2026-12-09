@@ -10,11 +10,13 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  ScanFace,
   Search,
   Settings,
   ShieldCheck,
   Sparkles,
   Wand2,
+  X,
 } from 'lucide-react'
 import {
   CATEGORIES,
@@ -40,6 +42,8 @@ interface VaultDashboardProps {
   cloudSyncStatus: CloudSyncStatus
   syncErrorMessage: string | null
   conflictRemoteRevision: number | null
+  biometricAvailable: boolean
+  biometricEnabled: boolean
   onLock: () => void
   onOpenNewEntry: () => void
   onEditEntry: (entry: VaultEntry) => void
@@ -49,6 +53,7 @@ interface VaultDashboardProps {
   onOpenGenerator: () => void
   onOpenSettings: () => void
   onOpenCloudAuth: () => void
+  onEnableBiometric: () => Promise<void>
   onPullCloudLatest: () => Promise<void>
   onForcePushCloud: () => Promise<void>
   onRetrySync: () => Promise<void>
@@ -73,6 +78,8 @@ export function VaultDashboard({
   cloudSyncStatus,
   syncErrorMessage,
   conflictRemoteRevision,
+  biometricAvailable,
+  biometricEnabled,
   onLock,
   onOpenNewEntry,
   onEditEntry,
@@ -82,6 +89,7 @@ export function VaultDashboard({
   onOpenGenerator,
   onOpenSettings,
   onOpenCloudAuth,
+  onEnableBiometric,
   onPullCloudLatest,
   onForcePushCloud,
   onRetrySync,
@@ -92,7 +100,21 @@ export function VaultDashboard({
   const [searchQuery, setSearchQuery] = useState('')
   const [activeCategory, setActiveCategory] = useState<'all' | CategoryId>('all')
   const [onlyAttention, setOnlyAttention] = useState(false)
+  const [biometricBannerDismissed, setBiometricBannerDismissed] = useState(false)
+  const [enablingBiometric, setEnablingBiometric] = useState(false)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+
+  const handleQuickEnableBiometric = async () => {
+    if (enablingBiometric) return
+    setEnablingBiometric(true)
+    try {
+      await onEnableBiometric()
+    } catch {
+      // 错误提示由 App 全局 Toast 展示
+    } finally {
+      setEnablingBiometric(false)
+    }
+  }
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -275,6 +297,37 @@ export function VaultDashboard({
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* 快捷开启指纹 / 面容一键解锁引导条（仅设备支持且未开启时展示，可一键关闭） */}
+        {biometricAvailable && !biometricEnabled && !biometricBannerDismissed && (
+          <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5 text-xs sm:text-sm text-emerald-200">
+              <ScanFace className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+              <span>
+                检测到当前设备支持<strong className="text-emerald-300">指纹 / 面容一键解锁</strong>
+                （WebAuthn PRF 硬件加密），开启后下次进保险箱无需再手敲主密码。
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={enablingBiometric}
+                onClick={() => void handleQuickEnableBiometric()}
+                className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-zinc-800 text-zinc-950 text-xs font-semibold transition cursor-pointer"
+              >
+                {enablingBiometric ? '等待系统验证...' : '立即开启'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBiometricBannerDismissed(true)}
+                aria-label="暂不提示"
+                className="p-1.5 rounded-lg text-emerald-300/70 hover:text-emerald-200 hover:bg-emerald-500/15 transition cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* 多端乐观锁冲突解决条 */}
         {cloudSyncStatus === 'conflict' && (
           <div className="rounded-2xl bg-amber-500/12 border border-amber-500/40 px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">

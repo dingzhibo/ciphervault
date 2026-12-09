@@ -8,6 +8,7 @@ import {
   KeyRound,
   LogOut,
   RefreshCw,
+  ScanFace,
   ShieldAlert,
   Timer,
   Trash2,
@@ -18,6 +19,7 @@ import {
   type EncryptedVaultEnvelope,
   type VaultSettings,
 } from '../types/vault'
+import type { BiometricBindingRecord } from '../lib/biometric'
 import { parseVaultBackupText } from '../lib/storage'
 
 interface SettingsModalProps {
@@ -26,10 +28,14 @@ interface SettingsModalProps {
   isCloudConfigured: boolean
   cloudUserEmail: string | null
   cloudRevision: number | null
+  biometricAvailable: boolean
+  biometricBinding: BiometricBindingRecord | null
   onClose: () => void
   onOpenCloudAuth: () => void
   onCloudSignOut: () => Promise<void>
   onPullCloudLatest: () => Promise<void>
+  onEnableBiometric: () => Promise<void>
+  onDisableBiometric: () => void
   onUpdateAutoLock: (minutes: number) => Promise<void>
   onExportBackup: () => Promise<void>
   onImportBackup: (envelope: EncryptedVaultEnvelope, password: string) => Promise<void>
@@ -43,10 +49,14 @@ export function SettingsModal({
   isCloudConfigured,
   cloudUserEmail,
   cloudRevision,
+  biometricAvailable,
+  biometricBinding,
   onClose,
   onOpenCloudAuth,
   onCloudSignOut,
   onPullCloudLatest,
+  onEnableBiometric,
+  onDisableBiometric,
   onUpdateAutoLock,
   onExportBackup,
   onImportBackup,
@@ -54,6 +64,10 @@ export function SettingsModal({
   onResetVault,
 }: SettingsModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const [biometricBusy, setBiometricBusy] = useState(false)
+  const [biometricError, setBiometricError] = useState<string | null>(null)
+  const [biometricSuccess, setBiometricSuccess] = useState<string | null>(null)
 
   const [importEnvelope, setImportEnvelope] = useState<EncryptedVaultEnvelope | null>(null)
   const [importFileName, setImportFileName] = useState('')
@@ -70,6 +84,27 @@ export function SettingsModal({
 
   const [deleteConfirmText, setDeleteConfirmText] = useState('')
   const [resetBusy, setResetBusy] = useState(false)
+
+  const handleToggleBiometric = async () => {
+    setBiometricError(null)
+    setBiometricSuccess(null)
+
+    if (biometricBinding) {
+      onDisableBiometric()
+      setBiometricSuccess('已关闭并清除本设备的指纹 / 面容绑定凭据')
+      return
+    }
+
+    setBiometricBusy(true)
+    try {
+      await onEnableBiometric()
+      setBiometricSuccess('已成功开启本设备硬件级指纹 / 面容一键解锁！下次锁屏即可直接刷指纹进入。')
+    } catch (err) {
+      setBiometricError(err instanceof Error ? err.message : '开启指纹 / 面容解锁失败')
+    } finally {
+      setBiometricBusy(false)
+    }
+  }
 
   const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setImportError(null)
@@ -135,8 +170,8 @@ export function SettingsModal({
       setConfirmNewPwd('')
       setPwdSuccess(
         cloudUserEmail
-          ? '主密码已更换，全量数据已用新密钥重加密并同步至 Supabase 云端！'
-          : '主密码已更换，全量数据已用新随机盐值与密钥重新加密！',
+          ? '主密码已更换并同步至云端（若已开启指纹解锁，请在上方重新绑定新主密码）'
+          : '主密码已更换并重新加密（若已开启指纹解锁，请在上方重新绑定新主密码）',
       )
     } catch (err) {
       setPwdError(err instanceof Error ? err.message : '修改主密码失败')
@@ -161,7 +196,7 @@ export function SettingsModal({
       <div className="w-full max-w-xl rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl overflow-hidden my-auto">
         <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800 bg-zinc-950/70">
           <div>
-            <h2 className="text-base font-semibold text-zinc-100">保险箱安全、备份与云同步设置</h2>
+            <h2 className="text-base font-semibold text-zinc-100">保险箱安全、生物识别与云同步设置</h2>
             <p className="text-xs text-zinc-500 mt-0.5 font-mono">
               密文指纹: {fingerprint ?? 'N/A'} · PBKDF2-600K + AES-256-GCM
             </p>
@@ -176,7 +211,63 @@ export function SettingsModal({
         </div>
 
         <div className="p-5 space-y-6 max-h-[82vh] overflow-y-auto">
-          {/* 0. Supabase 云同步账户状态 */}
+          {/* 0. 指纹 / 面容生物识别一键解锁 */}
+          <section className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+              <ScanFace className="w-4 h-4 text-emerald-400" />
+              指纹 / 面容一键解锁（WebAuthn PRF 硬件加密）
+            </h3>
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-zinc-200">
+                    {biometricBinding
+                      ? '本设备已开启硬件级生物识别解锁'
+                      : biometricAvailable
+                        ? '本设备支持指纹 / 面容 / Windows Hello 解锁'
+                        : '当前浏览器未检测到平台生物识别认证器'}
+                  </p>
+                  <p className="text-[11px] text-zinc-500 leading-relaxed">
+                    {biometricBinding
+                      ? `绑定于 ${new Date(biometricBinding.createdAt).toLocaleString('zh-CN')} · 主密码由安全芯片派生密钥加密，仅存本机且不上传云端。`
+                      : '仅用当前设备安全芯片通过 WebAuthn PRF 派生密钥加密封装主密码，绝不明文落盘。'}
+                  </p>
+                </div>
+
+                {biometricBinding ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleBiometric()}
+                    className="shrink-0 px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/35 text-xs font-medium text-rose-300 transition cursor-pointer"
+                  >
+                    关闭并清除绑定
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!biometricAvailable || biometricBusy}
+                    onClick={() => void handleToggleBiometric()}
+                    className="shrink-0 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:cursor-not-allowed"
+                  >
+                    <ScanFace className="w-3.5 h-3.5" />
+                    {biometricBusy ? '等待系统验证...' : '立即开启'}
+                  </button>
+                )}
+              </div>
+
+              {biometricError && (
+                <p className="text-xs text-rose-400 flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{biometricError}</span>
+                </p>
+              )}
+              {biometricSuccess && (
+                <p className="text-xs text-emerald-400">{biometricSuccess}</p>
+              )}
+            </div>
+          </section>
+
+          {/* 1. Supabase 云同步账户状态 */}
           <section className="space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
               {cloudUserEmail ? (
@@ -237,13 +328,13 @@ export function SettingsModal({
               ) : (
                 <p className="text-xs text-zinc-400 leading-relaxed">
                   尚未检测到 Supabase 环境变量。复制 <code className="font-mono text-zinc-200">.env.example</code> 为{' '}
-                  <code className="font-mono text-zinc-200">.env.local</code> 并填入你的免费 Supabase 项目 URL 与 Anon Key 即可启用。
+                  <code className="font-mono text-zinc-200">.env.local</code> 并填入你的免费 Supabase 项目 URL 与 Publishable Key 即可启用。
                 </p>
               )}
             </div>
           </section>
 
-          {/* 1. 加密备份与导入 */}
+          {/* 2. 加密备份与导入 */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
@@ -327,7 +418,7 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* 2. 自动锁屏设置 */}
+          {/* 3. 自动锁屏设置 */}
           <section className="space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
               <Timer className="w-4 h-4 text-emerald-400" />
@@ -351,7 +442,7 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* 3. 修改主密码 */}
+          {/* 4. 修改主密码 */}
           <section className="space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-emerald-400" />
@@ -400,7 +491,7 @@ export function SettingsModal({
             </form>
           </section>
 
-          {/* 4. 危险区：清空数据 */}
+          {/* 5. 危险区：清空数据 */}
           <section className="space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-rose-400 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4" />
