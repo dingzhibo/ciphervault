@@ -1,0 +1,832 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { User } from '@supabase/supabase-js'
+import { CheckCircle2, Info } from 'lucide-react'
+import {
+  createEmptyVaultPayload,
+  type EncryptedVaultEnvelope,
+  type VaultEntry,
+  type VaultPayload,
+} from './types/vault'
+import {
+  computeEnvelopeFingerprint,
+  decryptVault,
+  encryptVault,
+} from './lib/crypto'
+import {
+  clearCloudVaultCache,
+  clearStoredVault,
+  exportVaultToFile,
+  loadCloudVaultCache,
+  loadEncryptedVault,
+  saveCloudVaultCache,
+  saveEncryptedVault,
+} from './lib/storage'
+import { isCloudSyncConfigured, supabase } from './lib/supabase'
+import {
+  CloudConflictError,
+  deleteCloudVault,
+  fetchCloudVault,
+  forceOverwriteCloudVault,
+  saveCloudVault,
+  type CloudSyncStatus,
+  type CloudVaultRecord,
+} from './lib/cloudVault'
+import { getTodayDateString } from './lib/reminder'
+import { LockScreen } from './components/LockScreen'
+import { VaultDashboard } from './components/VaultDashboard'
+import { EntryModal, type EntryFormInput } from './components/EntryModal'
+import { PasswordGeneratorModal } from './components/PasswordGeneratorModal'
+import { SettingsModal } from './components/SettingsModal'
+import { CloudAuthModal } from './components/CloudAuthModal'
+
+interface ToastMessage {
+  id: number
+  text: string
+  tone: 'success' | 'info'
+}
+
+function getDateDaysAgo(daysAgo: number): string {
+  const d = new Date()
+  d.setDate(d.getDate() - daysAgo)
+  return getTodayDateString(d)
+}
+
+export function App() {
+  const [cloudUser, setCloudUser] = useState<User | null>(null)
+  const [cloudLoading, setCloudLoading] = useState(false)
+  const [cloudLoadError, setCloudLoadError] = useState<string | null>(null)
+  const [cloudRevision, setCloudRevision] = useState<number | null>(null)
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('local')
+  const [syncErrorMessage, setSyncErrorMessage] = useState<string | null>(null)
+  const [conflictRecord, setConflictRecord] = useState<CloudVaultRecord | null>(null)
+
+  const [localLegacyVaultExists, setLocalLegacyVaultExists] = useState<boolean>(
+    () => loadEncryptedVault() !== null,
+  )
+  const [envelope, setEnvelope] = useState<EncryptedVaultEnvelope | null>(() =>
+    loadEncryptedVault(),
+  )
+  const [fingerprint, setFingerprint] = useState<string | null>(null)
+  const [payload, setPayload] = useState<VaultPayload | null>(null)
+  const masterPasswordRef = useRef<string | null>(null)
+  const currentUserIdRef = useRef<string | null>(null)
+
+  const [entryModalOpen, setEntryModalOpen] = useState(false)
+  const [editingEntry, setEditingEntry] = useState<VaultEntry | null>(null)
+  const [generatorOpen, setGeneratorOpen] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [cloudAuthOpen, setCloudAuthOpen] = useState(false)
+  const [remainingLockSeconds, setRemainingLockSeconds] = useState<number | null>(null)
+  const [toast, setToast] = useState<ToastMessage | null>(null)
+
+  const toastTimerRef = useRef<number | null>(null)
+  const clipboardTimerRef = useRef<number | null>(null)
+  const lastActivityRef = useRef<number>(Date.now())
+
+  const showToast = useCallback((text: string, tone: 'success' | 'info' = 'success') => {
+    setToast({ id: Date.now(), text, tone })
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current)
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null)
+    }, 3600)
+  }, [])
+
+  // 立即锁屏并彻底清空内存中的明文数据与主密码
+  const lockVault = useCallback(
+    (reason?: string) => {
+      masterPasswordRef.current = null
+      setPayload(null)
+      setEntryModalOpen(false)
+      setEditingEntry(null)
+      setGeneratorOpen(false)
+      setSettingsOpen(false)
+      setRemainingLockSeconds(null)
+      if (clipboardTimerRef.current !== null) {
+        window.clearTimeout(clipboardTimerRef.current)
+        clipboardTimerRef.current = null
+      }
+      if (reason) {
+        showToast(reason, 'info')
+      }
+    },
+    [showToast],
+  )
+
+  // 从云端拉取指定用户的密文（仅登录/重试/切账号时调用）
+  const loadCloudStateForUser = useCallback(async (user: User) => {
+    setCloudLoading(true)
+    setCloudLoadError(null)
+    setConflictRecord(null)
+    setSyncErrorMessage(null)
+
+    try {
+      const record = await fetchCloudVault(user.id)
+      // 防止异步竞态：确认仍是当前登录用户
+      if (currentUserIdRef.current !== user.id) return
+
+      if (record) {
+        setEnvelope(record.envelope)
+        setCloudRevision(record.revision)
+        setCloudSyncStatus('synced')
+        saveCloudVaultCache(user.id, {
+          envelope: record.envelope,
+          revision: record.revision,
+          updatedAt: record.updatedAt,
+        })
+      } else {
+        setEnvelope(null)
+        setCloudRevision(null)
+        setCloudSyncStatus('synced')
+      }
+    } catch (err) {
+      if (currentUserIdRef.current !== user.id) return
+      const message = err instanceof Error ? err.message : '拉取云端密文失败'
+      setCloudLoadError(message)
+      setCloudSyncStatus('error')
+      const cached = loadCloudVaultCache(user.id)
+      if (cached) {
+        setEnvelope(cached.envelope)
+        setCloudRevision(cached.revision)
+      } else {
+        setEnvelope(null)
+        setCloudRevision(null)
+      }
+    } finally {
+      if (currentUserIdRef.current === user.id) {
+        setCloudLoading(false)
+      }
+    }
+  }, [])
+
+  // 监听 Supabase Auth 会话生命周期
+  useEffect(() => {
+    if (!supabase) return
+
+    let active = true
+
+    const applySessionUser = (nextUser: User | null) => {
+      if (!active) return
+      const prevUserId = currentUserIdRef.current
+      const nextUserId = nextUser?.id ?? null
+
+      // 用户未变化时（如 token 自动刷新）绝不打断已解锁状态
+      if (prevUserId === nextUserId) {
+        setCloudUser(nextUser)
+        return
+      }
+
+      currentUserIdRef.current = nextUserId
+      setCloudUser(nextUser)
+      // 切换云账号或登出时必须立即清空内存中的旧明文与主密码
+      lockVault()
+
+      if (nextUser) {
+        setLocalLegacyVaultExists(loadEncryptedVault() !== null)
+        void loadCloudStateForUser(nextUser)
+      } else {
+        const localEnv = loadEncryptedVault()
+        setLocalLegacyVaultExists(localEnv !== null)
+        setEnvelope(localEnv)
+        setCloudRevision(null)
+        setCloudLoadError(null)
+        setConflictRecord(null)
+        setSyncErrorMessage(null)
+        setCloudSyncStatus('local')
+      }
+    }
+
+    void supabase.auth.getSession().then(({ data }) => {
+      applySessionUser(data.session?.user ?? null)
+    })
+
+    const { data: subscription } = supabase.auth.onAuthStateChange((_event, session) => {
+      applySessionUser(session?.user ?? null)
+    })
+
+    return () => {
+      active = false
+      subscription.subscription.unsubscribe()
+    }
+  }, [loadCloudStateForUser, lockVault])
+
+  // 计算密文短指纹
+  useEffect(() => {
+    let active = true
+    if (!envelope) {
+      setFingerprint(null)
+      return
+    }
+    void computeEnvelopeFingerprint(envelope).then((fp) => {
+      if (active) setFingerprint(fp)
+    })
+    return () => {
+      active = false
+    }
+  }, [envelope])
+
+  // 自动锁屏闲置监测
+  useEffect(() => {
+    if (!payload) {
+      setRemainingLockSeconds(null)
+      return
+    }
+    const autoLockMinutes = payload.settings.autoLockMinutes
+    if (!autoLockMinutes || autoLockMinutes <= 0) {
+      setRemainingLockSeconds(null)
+      return
+    }
+
+    const totalSeconds = autoLockMinutes * 60
+    lastActivityRef.current = Date.now()
+    setRemainingLockSeconds(totalSeconds)
+
+    const markActivity = () => {
+      lastActivityRef.current = Date.now()
+    }
+
+    const events: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'touchstart',
+      'scroll',
+    ]
+    for (const evt of events) {
+      window.addEventListener(evt, markActivity, { passive: true })
+    }
+
+    const interval = window.setInterval(() => {
+      const elapsed = Math.floor((Date.now() - lastActivityRef.current) / 1000)
+      const left = Math.max(0, totalSeconds - elapsed)
+      setRemainingLockSeconds(left)
+      if (left <= 0) {
+        lockVault('长时间无操作，已自动锁定并清空内存明文')
+      }
+    }, 1000)
+
+    return () => {
+      window.clearInterval(interval)
+      for (const evt of events) {
+        window.removeEventListener(evt, markActivity)
+      }
+    }
+  }, [payload, lockVault])
+
+  // 统一持久化：纯本地写 localStorage；云同步模式先本地加密，再以乐观锁写入 Supabase
+  const persistPayload = useCallback(
+    async (
+      nextPayload: VaultPayload,
+      overridePassword?: string,
+      options?: { forceOverwrite?: boolean; overrideRevision?: number | null },
+    ): Promise<EncryptedVaultEnvelope> => {
+      const pwd = overridePassword ?? masterPasswordRef.current
+      if (!pwd) {
+        throw new Error('保险箱已锁定，请重新解锁')
+      }
+
+      const nextEnvelope = await encryptVault(nextPayload, pwd)
+
+      if (!cloudUser) {
+        saveEncryptedVault(nextEnvelope)
+        setLocalLegacyVaultExists(true)
+        setEnvelope(nextEnvelope)
+        setPayload(nextPayload)
+        setCloudSyncStatus('local')
+        return nextEnvelope
+      }
+
+      // 云端模式：先更新内存态防止用户刚刚的编辑丢失，再推送密文至 Supabase
+      setPayload(nextPayload)
+      setEnvelope(nextEnvelope)
+      setCloudSyncStatus('syncing')
+      setSyncErrorMessage(null)
+
+      try {
+        const saved = options?.forceOverwrite
+          ? await forceOverwriteCloudVault(
+              cloudUser.id,
+              nextEnvelope,
+              options.overrideRevision ?? conflictRecord?.revision ?? cloudRevision,
+            )
+          : await saveCloudVault(
+              cloudUser.id,
+              nextEnvelope,
+              options?.overrideRevision !== undefined ? options.overrideRevision : cloudRevision,
+            )
+
+        setEnvelope(saved.envelope)
+        setCloudRevision(saved.revision)
+        setCloudSyncStatus('synced')
+        setConflictRecord(null)
+        saveCloudVaultCache(cloudUser.id, {
+          envelope: saved.envelope,
+          revision: saved.revision,
+          updatedAt: saved.updatedAt,
+        })
+        return saved.envelope
+      } catch (err) {
+        if (err instanceof CloudConflictError) {
+          setCloudSyncStatus('conflict')
+          setConflictRecord(err.latestRecord)
+          setSyncErrorMessage(err.message)
+          showToast('检测到多端版本冲突，请在顶部横幅选择拉取最新版或覆盖云端', 'info')
+          return nextEnvelope
+        }
+        const message = err instanceof Error ? err.message : '云端同步失败'
+        setCloudSyncStatus('error')
+        setSyncErrorMessage(message)
+        showToast(`本地已加密暂存，但云端同步失败：${message}`, 'info')
+        return nextEnvelope
+      }
+    },
+    [cloudUser, cloudRevision, conflictRecord, showToast],
+  )
+
+  const handleCreateVault = async (masterPassword: string) => {
+    const empty = createEmptyVaultPayload()
+    const createdEnvelope = await encryptVault(empty, masterPassword)
+
+    if (cloudUser) {
+      const saved = await saveCloudVault(cloudUser.id, createdEnvelope, null)
+      saveCloudVaultCache(cloudUser.id, {
+        envelope: saved.envelope,
+        revision: saved.revision,
+        updatedAt: saved.updatedAt,
+      })
+      masterPasswordRef.current = masterPassword
+      setEnvelope(saved.envelope)
+      setCloudRevision(saved.revision)
+      setCloudSyncStatus('synced')
+      setPayload(empty)
+      showToast('云端加密保险箱已初始化（v1），明文仅留本地')
+      return
+    }
+
+    saveEncryptedVault(createdEnvelope)
+    setLocalLegacyVaultExists(true)
+    masterPasswordRef.current = masterPassword
+    setEnvelope(createdEnvelope)
+    setCloudSyncStatus('local')
+    setPayload(empty)
+    showToast('本地保险箱已加密初始化，建议录入账号后定期导出备份')
+  }
+
+  const handleUnlockVault = async (masterPassword: string) => {
+    if (!envelope) {
+      throw new Error('未找到加密保险箱数据')
+    }
+    const decrypted = await decryptVault(envelope, masterPassword)
+    masterPasswordRef.current = masterPassword
+    setPayload(decrypted)
+    showToast(
+      cloudUser
+        ? `已解密云端保险箱 v${cloudRevision ?? 1}（共 ${decrypted.entries.length} 条记录）`
+        : `已解密进入本地保险箱（共 ${decrypted.entries.length} 条记录）`,
+    )
+  }
+
+  const handleImportVault = async (
+    importedEnvelope: EncryptedVaultEnvelope,
+    masterPassword: string,
+  ) => {
+    // 强制先真实解密验证，通过后才允许覆盖本地或上传云端
+    const decrypted = await decryptVault(importedEnvelope, masterPassword)
+
+    if (cloudUser) {
+      const saved = await forceOverwriteCloudVault(
+        cloudUser.id,
+        importedEnvelope,
+        cloudRevision,
+      )
+      saveCloudVaultCache(cloudUser.id, {
+        envelope: saved.envelope,
+        revision: saved.revision,
+        updatedAt: saved.updatedAt,
+      })
+      masterPasswordRef.current = masterPassword
+      setEnvelope(saved.envelope)
+      setCloudRevision(saved.revision)
+      setCloudSyncStatus('synced')
+      setConflictRecord(null)
+      setPayload(decrypted)
+      showToast(`密文校验通过，已恢复并同步 ${decrypted.entries.length} 条记录到云端 v${saved.revision}`)
+      return
+    }
+
+    saveEncryptedVault(importedEnvelope)
+    setLocalLegacyVaultExists(true)
+    masterPasswordRef.current = masterPassword
+    setEnvelope(importedEnvelope)
+    setPayload(decrypted)
+    showToast(`密文校验通过，已恢复 ${decrypted.entries.length} 条账号记录`)
+  }
+
+  const handleMigrateLocalToCloud = async (masterPassword: string) => {
+    if (!cloudUser) {
+      throw new Error('请先登录云端账号')
+    }
+    const localEnv = loadEncryptedVault()
+    if (!localEnv) {
+      throw new Error('未找到本机旧版保险箱数据')
+    }
+    const decrypted = await decryptVault(localEnv, masterPassword)
+    const saved = await saveCloudVault(cloudUser.id, localEnv, null)
+    saveCloudVaultCache(cloudUser.id, {
+      envelope: saved.envelope,
+      revision: saved.revision,
+      updatedAt: saved.updatedAt,
+    })
+    masterPasswordRef.current = masterPassword
+    setEnvelope(saved.envelope)
+    setCloudRevision(saved.revision)
+    setCloudSyncStatus('synced')
+    setPayload(decrypted)
+    showToast(`本机 ${decrypted.entries.length} 条加密账号已成功迁移上云（v${saved.revision}）`)
+  }
+
+  const handlePullCloudLatest = async () => {
+    if (!cloudUser) return
+    setCloudSyncStatus('syncing')
+    setSyncErrorMessage(null)
+
+    try {
+      const latest = await fetchCloudVault(cloudUser.id)
+      if (!latest) {
+        setCloudSyncStatus('error')
+        setSyncErrorMessage('云端暂未找到保险箱记录')
+        showToast('云端暂未找到保险箱记录', 'info')
+        return
+      }
+
+      if (latest.revision === cloudRevision && cloudSyncStatus !== 'conflict') {
+        setCloudSyncStatus('synced')
+        showToast(`当前已是云端最新版本（v${latest.revision}）`, 'info')
+        return
+      }
+
+      saveCloudVaultCache(cloudUser.id, {
+        envelope: latest.envelope,
+        revision: latest.revision,
+        updatedAt: latest.updatedAt,
+      })
+      setEnvelope(latest.envelope)
+      setCloudRevision(latest.revision)
+      setConflictRecord(null)
+
+      const pwd = masterPasswordRef.current
+      if (pwd) {
+        try {
+          const decrypted = await decryptVault(latest.envelope, pwd)
+          setPayload(decrypted)
+          setCloudSyncStatus('synced')
+          showToast(`已拉取云端最新版 v${latest.revision}（共 ${decrypted.entries.length} 条记录）`)
+        } catch {
+          // 另一台设备可能修改了主密码，安全退回锁屏页重新输新主密码
+          setCloudSyncStatus('synced')
+          lockVault('云端保险箱主密码已在其他设备变更，请使用新主密码重新解锁')
+        }
+      } else {
+        setCloudSyncStatus('synced')
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '拉取云端数据失败'
+      setCloudSyncStatus('error')
+      setSyncErrorMessage(message)
+      showToast(`拉取失败：${message}`, 'info')
+    }
+  }
+
+  const handleForcePushCloud = async () => {
+    if (!cloudUser || !payload) return
+    await persistPayload(payload, undefined, {
+      forceOverwrite: true,
+      overrideRevision: conflictRecord?.revision ?? cloudRevision,
+    })
+    showToast('已用当前本机版本推进版本号并覆盖云端')
+  }
+
+  const handleRetrySync = async () => {
+    if (!cloudUser || !payload) return
+    await persistPayload(payload)
+  }
+
+  const handleCloudSignOut = async () => {
+    if (!supabase) return
+    await supabase.auth.signOut()
+    showToast('已退出云账号并切回本地模式', 'info')
+  }
+
+  const handleSaveEntry = async (data: EntryFormInput, editingId?: string) => {
+    if (!payload) return
+    const nowIso = new Date().toISOString()
+    let nextEntries: VaultEntry[]
+
+    if (editingId) {
+      nextEntries = payload.entries.map((item) =>
+        item.id === editingId
+          ? {
+              ...item,
+              ...data,
+              updatedAt: nowIso,
+            }
+          : item,
+      )
+    } else {
+      const created: VaultEntry = {
+        ...data,
+        id: globalThis.crypto.randomUUID(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }
+      nextEntries = [created, ...payload.entries]
+    }
+
+    await persistPayload({
+      ...payload,
+      entries: nextEntries,
+    })
+    showToast(editingId ? `已加密更新「${data.title}」` : `已加密保存「${data.title}」`)
+  }
+
+  const handleDeleteEntry = async (id: string) => {
+    if (!payload) return
+    const target = payload.entries.find((e) => e.id === id)
+    await persistPayload({
+      ...payload,
+      entries: payload.entries.filter((e) => e.id !== id),
+    })
+    showToast(`已删除「${target?.title ?? '账号'}」`, 'info')
+  }
+
+  const handleTogglePin = async (id: string) => {
+    if (!payload) return
+    const nowIso = new Date().toISOString()
+    await persistPayload({
+      ...payload,
+      entries: payload.entries.map((item) =>
+        item.id === id ? { ...item, isPinned: !item.isPinned, updatedAt: nowIso } : item,
+      ),
+    })
+  }
+
+  const handleCheckIn = async (id: string) => {
+    if (!payload) return
+    const today = getTodayDateString()
+    const nowIso = new Date().toISOString()
+    const target = payload.entries.find((e) => e.id === id)
+    await persistPayload({
+      ...payload,
+      entries: payload.entries.map((item) =>
+        item.id === id ? { ...item, lastLoginAt: today, updatedAt: nowIso } : item,
+      ),
+    })
+    showToast(`「${target?.title ?? '账号'}」已打卡，上次登录更新为 ${today}`)
+  }
+
+  const handleExportBackup = async () => {
+    if (!payload) return
+    const updatedPayload: VaultPayload = {
+      ...payload,
+      settings: {
+        ...payload.settings,
+        lastExportedAt: new Date().toISOString(),
+      },
+    }
+    const freshEnvelope = await persistPayload(updatedPayload)
+    const filename = exportVaultToFile(freshEnvelope)
+    showToast(`已导出加密备份：${filename}`)
+  }
+
+  const handleUpdateAutoLock = async (minutes: number) => {
+    if (!payload) return
+    await persistPayload({
+      ...payload,
+      settings: {
+        ...payload.settings,
+        autoLockMinutes: minutes,
+      },
+    })
+    showToast(minutes > 0 ? `已设为 ${minutes} 分钟无操作自动锁定` : '已关闭自动锁屏', 'info')
+  }
+
+  const handleChangeMasterPassword = async (currentPassword: string, nextPassword: string) => {
+    if (!payload || !envelope) {
+      throw new Error('保险箱未就绪')
+    }
+    await decryptVault(envelope, currentPassword)
+    await persistPayload(payload, nextPassword)
+    masterPasswordRef.current = nextPassword
+    showToast(
+      cloudUser
+        ? '主密码已更换并同步至云端（其他设备下次解锁需使用新主密码）'
+        : '主密码已更换并重新加密落盘',
+    )
+  }
+
+  const handleResetVault = async () => {
+    if (cloudUser) {
+      await deleteCloudVault(cloudUser.id)
+      clearCloudVaultCache(cloudUser.id)
+      setEnvelope(null)
+      setCloudRevision(null)
+      setConflictRecord(null)
+      setCloudSyncStatus('synced')
+      lockVault('已清空云端及本机缓存中的保险箱密文')
+      return
+    }
+
+    clearStoredVault()
+    setLocalLegacyVaultExists(false)
+    setEnvelope(null)
+    lockVault('已清空本地浏览器中的保险箱数据')
+  }
+
+  const handleLoadDemoEntries = async () => {
+    if (!payload) return
+    const nowIso = new Date().toISOString()
+    const demoEntries: VaultEntry[] = [
+      {
+        id: globalThis.crypto.randomUUID(),
+        title: 'QQ 备用小号（示例）',
+        url: 'https://im.qq.com',
+        username: '1024886600',
+        password: 'Demo#QQ2026!Safe',
+        category: 'social',
+        recoveryInfo: '绑定手机尾号 8821 / 辅助密保邮箱：example@gmail.com',
+        notes: '示例条目：故意设为 75 天未登录，可点击下方「已登录打卡」体验防回收提醒消除。',
+        lastLoginAt: getDateDaysAgo(75),
+        remindDays: 60,
+        isPinned: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: globalThis.crypto.randomUUID(),
+        title: 'Google 主号（示例）',
+        url: 'https://accounts.google.com',
+        username: 'yourname@gmail.com',
+        password: 'G00gle@Vault#9281',
+        category: 'work',
+        recoveryInfo: '开启 2FA 验证器 / 备用邮箱：1024886600@qq.com',
+        notes: '示例条目，体验完可随时点击右下角删除图标移除。',
+        lastLoginAt: getDateDaysAgo(12),
+        remindDays: 90,
+        isPinned: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ]
+
+    await persistPayload({
+      ...payload,
+      entries: [...demoEntries, ...payload.entries],
+    })
+    showToast('已写入 2 条加密示例账号，试试点一下「已登录打卡」')
+  }
+
+  const handleCopyText = useCallback(
+    (value: string, label: string, isSecret = false) => {
+      void navigator.clipboard
+        .writeText(value)
+        .then(() => {
+          if (isSecret) {
+            showToast(`已复制 ${label}（页面停留时 30 秒后自动清空剪贴板）`)
+            if (clipboardTimerRef.current !== null) {
+              window.clearTimeout(clipboardTimerRef.current)
+            }
+            clipboardTimerRef.current = window.setTimeout(() => {
+              if (document.hasFocus()) {
+                void navigator.clipboard.writeText('').catch(() => {})
+              }
+            }, 30_000)
+          } else {
+            showToast(`已复制 ${label}`)
+          }
+        })
+        .catch(() => {
+          showToast('剪贴板写入受限，请手动展开选中复制', 'info')
+        })
+    },
+    [showToast],
+  )
+
+  return (
+    <>
+      {!payload ? (
+        <LockScreen
+          isCloudConfigured={isCloudSyncConfigured}
+          cloudUserEmail={cloudUser?.email ?? null}
+          cloudRevision={cloudRevision}
+          cloudLoading={cloudLoading}
+          cloudLoadError={cloudLoadError}
+          hasExistingVault={envelope !== null}
+          hasLocalMigrationCandidate={localLegacyVaultExists}
+          fingerprint={fingerprint}
+          lastUpdatedAt={envelope?.updatedAt ?? null}
+          onOpenCloudAuth={() => setCloudAuthOpen(true)}
+          onCloudSignOut={handleCloudSignOut}
+          onRetryCloudFetch={async () => {
+            if (cloudUser) await loadCloudStateForUser(cloudUser)
+          }}
+          onCreateVault={handleCreateVault}
+          onUnlockVault={handleUnlockVault}
+          onImportVault={handleImportVault}
+          onMigrateLocalToCloud={handleMigrateLocalToCloud}
+        />
+      ) : (
+        <VaultDashboard
+          payload={payload}
+          fingerprint={fingerprint}
+          remainingLockSeconds={remainingLockSeconds}
+          isCloudConfigured={isCloudSyncConfigured}
+          cloudUserEmail={cloudUser?.email ?? null}
+          cloudRevision={cloudRevision}
+          cloudSyncStatus={cloudSyncStatus}
+          syncErrorMessage={syncErrorMessage}
+          conflictRemoteRevision={conflictRecord?.revision ?? null}
+          onLock={() => lockVault('保险箱已锁定，内存明文已清空')}
+          onOpenNewEntry={() => {
+            setEditingEntry(null)
+            setEntryModalOpen(true)
+          }}
+          onEditEntry={(entry) => {
+            setEditingEntry(entry)
+            setEntryModalOpen(true)
+          }}
+          onDeleteEntry={(id) => void handleDeleteEntry(id)}
+          onTogglePin={(id) => void handleTogglePin(id)}
+          onCheckIn={(id) => void handleCheckIn(id)}
+          onOpenGenerator={() => setGeneratorOpen(true)}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenCloudAuth={() => setCloudAuthOpen(true)}
+          onPullCloudLatest={handlePullCloudLatest}
+          onForcePushCloud={handleForcePushCloud}
+          onRetrySync={handleRetrySync}
+          onExportBackup={handleExportBackup}
+          onLoadDemoEntries={handleLoadDemoEntries}
+          onCopyText={handleCopyText}
+        />
+      )}
+
+      {entryModalOpen && (
+        <EntryModal
+          initialEntry={editingEntry}
+          onClose={() => {
+            setEntryModalOpen(false)
+            setEditingEntry(null)
+          }}
+          onSave={handleSaveEntry}
+        />
+      )}
+
+      {generatorOpen && (
+        <PasswordGeneratorModal
+          onClose={() => setGeneratorOpen(false)}
+          onCopyText={handleCopyText}
+        />
+      )}
+
+      {settingsOpen && payload && (
+        <SettingsModal
+          settings={payload.settings}
+          fingerprint={fingerprint}
+          isCloudConfigured={isCloudSyncConfigured}
+          cloudUserEmail={cloudUser?.email ?? null}
+          cloudRevision={cloudRevision}
+          onClose={() => setSettingsOpen(false)}
+          onOpenCloudAuth={() => setCloudAuthOpen(true)}
+          onCloudSignOut={handleCloudSignOut}
+          onPullCloudLatest={handlePullCloudLatest}
+          onUpdateAutoLock={handleUpdateAutoLock}
+          onExportBackup={handleExportBackup}
+          onImportBackup={handleImportVault}
+          onChangeMasterPassword={handleChangeMasterPassword}
+          onResetVault={handleResetVault}
+        />
+      )}
+
+      {cloudAuthOpen && (
+        <CloudAuthModal
+          onClose={() => setCloudAuthOpen(false)}
+          onAuthSuccess={(email) => showToast(`已登录云账号：${email}`)}
+        />
+      )}
+
+      {/* 全局 Toast 提示 */}
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-[60] max-w-sm rounded-xl bg-zinc-900/95 backdrop-blur border border-zinc-700 shadow-2xl px-4 py-3 text-xs text-zinc-100 flex items-center gap-2.5">
+          {toast.tone === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          ) : (
+            <Info className="w-4 h-4 text-sky-400 shrink-0" />
+          )}
+          <span className="leading-snug">{toast.text}</span>
+        </div>
+      )}
+    </>
+  )
+}
+
+export default App

@@ -1,0 +1,257 @@
+import type { EncryptedVaultEnvelope, VaultEntry, VaultPayload } from '../types/vault'
+
+export const ENVELOPE_FORMAT = 'ciphervault-v1' as const
+export const DEFAULT_PBKDF2_ITERATIONS = 600_000
+const MIN_PBKDF2_ITERATIONS = 10_000
+const MAX_PBKDF2_ITERATIONS = 2_000_000
+const SALT_BYTES = 16
+const IV_BYTES = 12
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+export function isWebCryptoSupported(): boolean {
+  return (
+    typeof globalThis.crypto !== 'undefined' &&
+    typeof globalThis.crypto.subtle !== 'undefined' &&
+    typeof globalThis.crypto.getRandomValues === 'function'
+  )
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length))
+    binary += String.fromCharCode(...chunk)
+  }
+  return btoa(binary)
+}
+
+export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(base64)
+  const buffer = new ArrayBuffer(binary.length)
+  const bytes = new Uint8Array(buffer)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
+}
+
+async function deriveAesKey(
+  masterPassword: string,
+  salt: Uint8Array<ArrayBuffer>,
+  iterations: number,
+): Promise<CryptoKey> {
+  if (!isWebCryptoSupported()) {
+    throw new Error('当前浏览器环境不支持 Web Crypto API（请使用 HTTPS 或 localhost 访问）')
+  }
+
+  const keyMaterial = await globalThis.crypto.subtle.importKey(
+    'raw',
+    encoder.encode(masterPassword),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveKey'],
+  )
+
+  return globalThis.crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt,
+      iterations,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    {
+      name: 'AES-GCM',
+      length: 256,
+    },
+    false,
+    ['encrypt', 'decrypt'],
+  )
+}
+
+export function validateEnvelope(raw: unknown): raw is EncryptedVaultEnvelope {
+  if (!raw || typeof raw !== 'object') return false
+  const obj = raw as Record<string, unknown>
+
+  if (obj.format !== ENVELOPE_FORMAT) return false
+  if (obj.kdf !== 'PBKDF2-SHA256') return false
+  if (obj.cipher !== 'AES-256-GCM') return false
+  if (
+    typeof obj.iterations !== 'number' ||
+    !Number.isInteger(obj.iterations) ||
+    obj.iterations < MIN_PBKDF2_ITERATIONS ||
+    obj.iterations > MAX_PBKDF2_ITERATIONS
+  ) {
+    return false
+  }
+
+  if (
+    typeof obj.salt !== 'string' ||
+    typeof obj.iv !== 'string' ||
+    typeof obj.ciphertext !== 'string' ||
+    typeof obj.updatedAt !== 'string'
+  ) {
+    return false
+  }
+
+  return obj.salt.length > 0 && obj.iv.length > 0 && obj.ciphertext.length > 0
+}
+
+function normalizePayload(raw: unknown): VaultPayload {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('解密后的数据结构无效')
+  }
+  const obj = raw as Record<string, unknown>
+  if (obj.schemaVersion !== 1 || !Array.isArray(obj.entries)) {
+    throw new Error('不支持的保险箱数据版本或格式损坏')
+  }
+
+  const rawSettings = (obj.settings && typeof obj.settings === 'object'
+    ? obj.settings
+    : {}) as Record<string, unknown>
+
+  const autoLockMinutes =
+    typeof rawSettings.autoLockMinutes === 'number' && rawSettings.autoLockMinutes >= 0
+      ? rawSettings.autoLockMinutes
+      : 5
+
+  const entries: VaultEntry[] = obj.entries.map((item) => {
+    const e = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+    return {
+      id: typeof e.id === 'string' && e.id ? e.id : globalThis.crypto.randomUUID(),
+      title: typeof e.title === 'string' ? e.title : '未命名账号',
+      url: typeof e.url === 'string' ? e.url : '',
+      username: typeof e.username === 'string' ? e.username : '',
+      password: typeof e.password === 'string' ? e.password : '',
+      category:
+        e.category === 'social' ||
+        e.category === 'work' ||
+        e.category === 'dev' ||
+        e.category === 'finance' ||
+        e.category === 'entertainment' ||
+        e.category === 'other'
+          ? e.category
+          : 'other',
+      recoveryInfo: typeof e.recoveryInfo === 'string' ? e.recoveryInfo : '',
+      notes: typeof e.notes === 'string' ? e.notes : '',
+      lastLoginAt: typeof e.lastLoginAt === 'string' ? e.lastLoginAt : '',
+      remindDays: typeof e.remindDays === 'number' && e.remindDays >= 0 ? e.remindDays : 0,
+      isPinned: Boolean(e.isPinned),
+      createdAt: typeof e.createdAt === 'string' ? e.createdAt : new Date().toISOString(),
+      updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : new Date().toISOString(),
+    }
+  })
+
+  return {
+    schemaVersion: 1,
+    entries,
+    settings: {
+      autoLockMinutes,
+      lastExportedAt:
+        typeof rawSettings.lastExportedAt === 'string' ? rawSettings.lastExportedAt : undefined,
+    },
+  }
+}
+
+export async function encryptVault(
+  payload: VaultPayload,
+  masterPassword: string,
+  iterations: number = DEFAULT_PBKDF2_ITERATIONS,
+): Promise<EncryptedVaultEnvelope> {
+  if (!masterPassword || masterPassword.trim().length === 0) {
+    throw new Error('主密码不能为空')
+  }
+  if (!isWebCryptoSupported()) {
+    throw new Error('当前浏览器环境不支持 Web Crypto API（请使用 HTTPS 或 localhost 访问）')
+  }
+
+  const salt = new Uint8Array(new ArrayBuffer(SALT_BYTES))
+  const iv = new Uint8Array(new ArrayBuffer(IV_BYTES))
+  globalThis.crypto.getRandomValues(salt)
+  globalThis.crypto.getRandomValues(iv)
+
+  const key = await deriveAesKey(masterPassword, salt, iterations)
+  const plaintextBytes = encoder.encode(JSON.stringify(payload))
+
+  const cipherBuffer = await globalThis.crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv },
+    key,
+    plaintextBytes,
+  )
+
+  return {
+    format: ENVELOPE_FORMAT,
+    kdf: 'PBKDF2-SHA256',
+    iterations,
+    cipher: 'AES-256-GCM',
+    salt: bytesToBase64(salt),
+    iv: bytesToBase64(iv),
+    ciphertext: bytesToBase64(new Uint8Array(cipherBuffer)),
+    updatedAt: new Date().toISOString(),
+  }
+}
+
+export async function decryptVault(
+  envelope: EncryptedVaultEnvelope,
+  masterPassword: string,
+): Promise<VaultPayload> {
+  if (!masterPassword) {
+    throw new Error('请输入主密码')
+  }
+  if (!validateEnvelope(envelope)) {
+    throw new Error('保险箱密文格式无效或已损坏')
+  }
+
+  let salt: Uint8Array<ArrayBuffer>
+  let iv: Uint8Array<ArrayBuffer>
+  let ciphertext: Uint8Array<ArrayBuffer>
+  try {
+    salt = base64ToBytes(envelope.salt)
+    iv = base64ToBytes(envelope.iv)
+    ciphertext = base64ToBytes(envelope.ciphertext)
+  } catch {
+    throw new Error('密文编码损坏，无法解析')
+  }
+
+  if (salt.length < 8 || iv.length !== IV_BYTES || ciphertext.length < 16) {
+    throw new Error('密文参数长度不合法，可能已被篡改')
+  }
+
+  const key = await deriveAesKey(masterPassword, salt, envelope.iterations)
+
+  let plainBuffer: ArrayBuffer
+  try {
+    plainBuffer = await globalThis.crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      ciphertext,
+    )
+  } catch {
+    throw new Error('主密码错误，或保险箱数据已被篡改')
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(decoder.decode(plainBuffer))
+    return normalizePayload(parsed)
+  } catch (err) {
+    if (err instanceof Error) throw err
+    throw new Error('保险箱明文内容解析失败')
+  }
+}
+
+export async function computeEnvelopeFingerprint(
+  envelope: EncryptedVaultEnvelope,
+): Promise<string> {
+  if (!isWebCryptoSupported()) {
+    return 'NO-CRYPTO'
+  }
+  const source = `${envelope.salt}:${envelope.iv}:${envelope.ciphertext}`
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', encoder.encode(source))
+  const hex = Array.from(new Uint8Array(digest).slice(0, 4))
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join('')
+  return `${hex.slice(0, 4)}-${hex.slice(4, 8)}`
+}

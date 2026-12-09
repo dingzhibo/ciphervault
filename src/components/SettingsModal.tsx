@@ -1,0 +1,439 @@
+import { useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  Cloud,
+  CloudOff,
+  Download,
+  FileUp,
+  KeyRound,
+  LogOut,
+  RefreshCw,
+  ShieldAlert,
+  Timer,
+  Trash2,
+  X,
+} from 'lucide-react'
+import {
+  AUTO_LOCK_OPTIONS,
+  type EncryptedVaultEnvelope,
+  type VaultSettings,
+} from '../types/vault'
+import { parseVaultBackupText } from '../lib/storage'
+
+interface SettingsModalProps {
+  settings: VaultSettings
+  fingerprint: string | null
+  isCloudConfigured: boolean
+  cloudUserEmail: string | null
+  cloudRevision: number | null
+  onClose: () => void
+  onOpenCloudAuth: () => void
+  onCloudSignOut: () => Promise<void>
+  onPullCloudLatest: () => Promise<void>
+  onUpdateAutoLock: (minutes: number) => Promise<void>
+  onExportBackup: () => Promise<void>
+  onImportBackup: (envelope: EncryptedVaultEnvelope, password: string) => Promise<void>
+  onChangeMasterPassword: (currentPassword: string, nextPassword: string) => Promise<void>
+  onResetVault: () => Promise<void>
+}
+
+export function SettingsModal({
+  settings,
+  fingerprint,
+  isCloudConfigured,
+  cloudUserEmail,
+  cloudRevision,
+  onClose,
+  onOpenCloudAuth,
+  onCloudSignOut,
+  onPullCloudLatest,
+  onUpdateAutoLock,
+  onExportBackup,
+  onImportBackup,
+  onChangeMasterPassword,
+  onResetVault,
+}: SettingsModalProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const [importEnvelope, setImportEnvelope] = useState<EncryptedVaultEnvelope | null>(null)
+  const [importFileName, setImportFileName] = useState('')
+  const [importPassword, setImportPassword] = useState('')
+  const [importError, setImportError] = useState<string | null>(null)
+  const [importBusy, setImportBusy] = useState(false)
+
+  const [currentPwd, setCurrentPwd] = useState('')
+  const [newPwd, setNewPwd] = useState('')
+  const [confirmNewPwd, setConfirmNewPwd] = useState('')
+  const [pwdError, setPwdError] = useState<string | null>(null)
+  const [pwdSuccess, setPwdSuccess] = useState<string | null>(null)
+  const [pwdBusy, setPwdBusy] = useState(false)
+
+  const [deleteConfirmText, setDeleteConfirmText] = useState('')
+  const [resetBusy, setResetBusy] = useState(false)
+
+  const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setImportError(null)
+    const file = e.target.files?.[0]
+    if (!file) return
+    try {
+      const text = await file.text()
+      const parsed = parseVaultBackupText(text)
+      setImportEnvelope(parsed)
+      setImportFileName(file.name)
+    } catch (err) {
+      setImportEnvelope(null)
+      setImportFileName('')
+      setImportError(err instanceof Error ? err.message : '备份文件解析失败')
+    } finally {
+      e.target.value = ''
+    }
+  }
+
+  const handleConfirmImport = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!importEnvelope || importBusy) return
+    setImportError(null)
+    if (!importPassword) {
+      setImportError('请输入该备份文件的主密码以验证解密')
+      return
+    }
+    setImportBusy(true)
+    try {
+      await onImportBackup(importEnvelope, importPassword)
+      onClose()
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : '导入验证失败')
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const handlePasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (pwdBusy) return
+    setPwdError(null)
+    setPwdSuccess(null)
+
+    if (!currentPwd) {
+      setPwdError('请输入当前主密码')
+      return
+    }
+    if (newPwd.length < 8) {
+      setPwdError('新主密码长度至少 8 位')
+      return
+    }
+    if (newPwd !== confirmNewPwd) {
+      setPwdError('两次输入的新主密码不一致')
+      return
+    }
+
+    setPwdBusy(true)
+    try {
+      await onChangeMasterPassword(currentPwd, newPwd)
+      setCurrentPwd('')
+      setNewPwd('')
+      setConfirmNewPwd('')
+      setPwdSuccess(
+        cloudUserEmail
+          ? '主密码已更换，全量数据已用新密钥重加密并同步至 Supabase 云端！'
+          : '主密码已更换，全量数据已用新随机盐值与密钥重新加密！',
+      )
+    } catch (err) {
+      setPwdError(err instanceof Error ? err.message : '修改主密码失败')
+    } finally {
+      setPwdBusy(false)
+    }
+  }
+
+  const handleReset = async () => {
+    if (deleteConfirmText !== 'DELETE' || resetBusy) return
+    setResetBusy(true)
+    try {
+      await onResetVault()
+      onClose()
+    } finally {
+      setResetBusy(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-xl rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl overflow-hidden my-auto">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800 bg-zinc-950/70">
+          <div>
+            <h2 className="text-base font-semibold text-zinc-100">保险箱安全、备份与云同步设置</h2>
+            <p className="text-xs text-zinc-500 mt-0.5 font-mono">
+              密文指纹: {fingerprint ?? 'N/A'} · PBKDF2-600K + AES-256-GCM
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-6 max-h-[82vh] overflow-y-auto">
+          {/* 0. Supabase 云同步账户状态 */}
+          <section className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+              {cloudUserEmail ? (
+                <Cloud className="w-4 h-4 text-emerald-400" />
+              ) : (
+                <CloudOff className="w-4 h-4 text-zinc-500" />
+              )}
+              Supabase 零知识云同步
+            </h3>
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-4">
+              {cloudUserEmail ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-mono text-emerald-300 truncate">{cloudUserEmail}</p>
+                    <p className="text-[11px] text-zinc-500 mt-0.5">
+                      当前云端乐观锁版本：<span className="font-mono text-zinc-300">v{cloudRevision ?? 1}</span>
+                      （仅同步 AES-256 密文）
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void onPullCloudLatest()}
+                      className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs text-zinc-200 inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      立即拉取
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void onCloudSignOut()
+                        onClose()
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-xs text-rose-300 inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      退出云账号
+                    </button>
+                  </div>
+                </div>
+              ) : isCloudConfigured ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-xs text-zinc-400">
+                    当前处于本地模式。登录 Supabase 后可自动在电脑与手机间端到端同步密文。
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose()
+                      onOpenCloudAuth()
+                    }}
+                    className="shrink-0 px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-300 transition cursor-pointer"
+                  >
+                    登录 / 注册云账号
+                  </button>
+                </div>
+              ) : (
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  尚未检测到 Supabase 环境变量。复制 <code className="font-mono text-zinc-200">.env.example</code> 为{' '}
+                  <code className="font-mono text-zinc-200">.env.local</code> 并填入你的免费 Supabase 项目 URL 与 Anon Key 即可启用。
+                </p>
+              )}
+            </div>
+          </section>
+
+          {/* 1. 加密备份与导入 */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+                <Download className="w-4 h-4 text-emerald-400" />
+                离线加密备份与迁移（.vault.json）
+              </h3>
+              {settings.lastExportedAt && (
+                <span className="text-[11px] font-mono text-zinc-500">
+                  上次导出: {settings.lastExportedAt.slice(0, 10)}
+                </span>
+              )}
+            </div>
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-4 space-y-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  导出文件仅包含强加密密文，作为云同步之外的离线双保险，可安全存于 U 盘或网盘。
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void onExportBackup()}
+                  className="shrink-0 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出加密备份
+                </button>
+              </div>
+
+              <div className="pt-3 border-t border-zinc-800/80 space-y-2.5">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,.vault"
+                  onChange={handleSelectBackupFile}
+                  className="hidden"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-zinc-300">
+                    从已有密文备份覆盖{cloudUserEmail ? '云端与本机' : '本机'}数据：
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs text-zinc-200 inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <FileUp className="w-3.5 h-3.5" />
+                    选择 .vault.json
+                  </button>
+                </div>
+
+                {importEnvelope && (
+                  <form onSubmit={handleConfirmImport} className="space-y-2.5 pt-1">
+                    <p className="text-[11px] font-mono text-emerald-300">
+                      已读取文件: {importFileName}
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={importPassword}
+                        onChange={(e) => setImportPassword(e.target.value)}
+                        placeholder="输入该备份文件的主密码以验证覆盖"
+                        className="flex-1 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs font-mono text-zinc-100 outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={importBusy}
+                        className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold transition cursor-pointer shrink-0"
+                      >
+                        {importBusy ? '校验中...' : '校验并覆盖'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {importError && (
+                  <p className="text-xs text-rose-400 flex items-center gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    {importError}
+                  </p>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* 2. 自动锁屏设置 */}
+          <section className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+              <Timer className="w-4 h-4 text-emerald-400" />
+              自动锁屏策略
+            </h3>
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <p className="text-xs text-zinc-400">
+                超过设定时间无鼠标/键盘操作时，自动清空内存中的明文数据并回到锁屏页。
+              </p>
+              <select
+                value={settings.autoLockMinutes}
+                onChange={(e) => void onUpdateAutoLock(Number(e.target.value))}
+                className="sm:w-52 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs text-zinc-100 outline-none shrink-0"
+              >
+                {AUTO_LOCK_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </section>
+
+          {/* 3. 修改主密码 */}
+          <section className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+              <KeyRound className="w-4 h-4 text-emerald-400" />
+              修改保险箱主密码（重新派生密钥加密）
+            </h3>
+            <form
+              onSubmit={handlePasswordChange}
+              className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-4 space-y-3"
+            >
+              <input
+                type="password"
+                value={currentPwd}
+                onChange={(e) => setCurrentPwd(e.target.value)}
+                placeholder="输入当前主密码"
+                className="w-full rounded-xl bg-zinc-900 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs font-mono text-zinc-100 outline-none"
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="password"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  placeholder="新主密码（至少 8 位）"
+                  className="w-full rounded-xl bg-zinc-900 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs font-mono text-zinc-100 outline-none"
+                />
+                <input
+                  type="password"
+                  value={confirmNewPwd}
+                  onChange={(e) => setConfirmNewPwd(e.target.value)}
+                  placeholder="确认新主密码"
+                  className="w-full rounded-xl bg-zinc-900 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs font-mono text-zinc-100 outline-none"
+                />
+              </div>
+
+              {pwdError && <p className="text-xs text-rose-400">{pwdError}</p>}
+              {pwdSuccess && <p className="text-xs text-emerald-400">{pwdSuccess}</p>}
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={pwdBusy}
+                  className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs font-medium text-zinc-100 transition cursor-pointer"
+                >
+                  {pwdBusy ? '重新加密中...' : '更新主密码'}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          {/* 4. 危险区：清空数据 */}
+          <section className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-rose-400 flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4" />
+              危险操作：清空{cloudUserEmail ? '云端与本机缓存' : '本机浏览器'}保险箱
+            </h3>
+            <div className="rounded-xl bg-rose-500/5 border border-rose-500/25 p-4 space-y-3">
+              <p className="text-xs text-rose-200/80 leading-relaxed">
+                {cloudUserEmail
+                  ? '此操作会永久删除你当前 Supabase 账号下的云端密文行及本机缓存。若未提前导出 .vault.json 备份，数据将永久无法恢复。'
+                  : '此操作会彻底删除当前浏览器中存储的加密保险箱。若未提前导出 .vault.json 备份，数据将永久无法恢复。'}
+              </p>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder="输入 DELETE 以确认清空"
+                  className="flex-1 rounded-xl bg-zinc-950 border border-rose-500/30 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={deleteConfirmText !== 'DELETE' || resetBusy}
+                  onClick={() => void handleReset()}
+                  className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-zinc-800 disabled:text-zinc-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {resetBusy ? '清空中...' : '永久清空数据'}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  )
+}
