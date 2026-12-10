@@ -5,6 +5,7 @@ import {
   CloudOff,
   Download,
   FileUp,
+  Grid3x3,
   KeyRound,
   LogOut,
   RefreshCw,
@@ -20,7 +21,9 @@ import {
   type VaultSettings,
 } from '../types/vault'
 import type { BiometricBindingRecord } from '../lib/biometric'
+import type { PinBindingRecord } from '../lib/pinUnlock'
 import { parseVaultBackupText } from '../lib/storage'
+import { PinPad } from './PinPad'
 
 interface SettingsModalProps {
   settings: VaultSettings
@@ -30,12 +33,15 @@ interface SettingsModalProps {
   cloudRevision: number | null
   biometricAvailable: boolean
   biometricBinding: BiometricBindingRecord | null
+  pinBinding: PinBindingRecord | null
   onClose: () => void
   onOpenCloudAuth: () => void
   onCloudSignOut: () => Promise<void>
   onPullCloudLatest: () => Promise<void>
   onEnableBiometric: (onStage?: (stage: string) => void) => Promise<void>
   onDisableBiometric: () => void
+  onEnablePin: (pin: string) => Promise<void>
+  onDisablePin: () => void
   onUpdateAutoLock: (minutes: number) => Promise<void>
   onExportBackup: () => Promise<void>
   onImportBackup: (envelope: EncryptedVaultEnvelope, password: string) => Promise<void>
@@ -51,12 +57,15 @@ export function SettingsModal({
   cloudRevision,
   biometricAvailable,
   biometricBinding,
+  pinBinding,
   onClose,
   onOpenCloudAuth,
   onCloudSignOut,
   onPullCloudLatest,
   onEnableBiometric,
   onDisableBiometric,
+  onEnablePin,
+  onDisablePin,
   onUpdateAutoLock,
   onExportBackup,
   onImportBackup,
@@ -69,6 +78,13 @@ export function SettingsModal({
   const [biometricStage, setBiometricStage] = useState<string | null>(null)
   const [biometricError, setBiometricError] = useState<string | null>(null)
   const [biometricSuccess, setBiometricSuccess] = useState<string | null>(null)
+
+  const [pinWizardStep, setPinWizardStep] = useState<'idle' | 'first' | 'confirm'>('idle')
+  const [pinDraftFirst, setPinDraftFirst] = useState('')
+  const [pinDraftInput, setPinDraftInput] = useState('')
+  const [pinBusy, setPinBusy] = useState(false)
+  const [pinError, setPinError] = useState<string | null>(null)
+  const [pinSuccess, setPinSuccess] = useState<string | null>(null)
 
   const [importEnvelope, setImportEnvelope] = useState<EncryptedVaultEnvelope | null>(null)
   const [importFileName, setImportFileName] = useState('')
@@ -113,6 +129,57 @@ export function SettingsModal({
     }
 
     await handleEnableOrUpgradeBiometric()
+  }
+
+  const startPinWizard = () => {
+    setPinError(null)
+    setPinSuccess(null)
+    setPinDraftFirst('')
+    setPinDraftInput('')
+    setPinWizardStep('first')
+  }
+
+  const cancelPinWizard = () => {
+    setPinWizardStep('idle')
+    setPinDraftFirst('')
+    setPinDraftInput('')
+    setPinError(null)
+  }
+
+  const handlePinWizardComplete = async (entered: string) => {
+    if (pinBusy) return
+    setPinError(null)
+
+    if (pinWizardStep === 'first') {
+      setPinDraftFirst(entered)
+      setPinDraftInput('')
+      setPinWizardStep('confirm')
+      return
+    }
+
+    if (pinWizardStep === 'confirm') {
+      if (entered !== pinDraftFirst) {
+        setPinError('两次输入的 6 位 PIN 不一致，请重新输入')
+        setPinDraftFirst('')
+        setPinDraftInput('')
+        setPinWizardStep('first')
+        return
+      }
+
+      setPinBusy(true)
+      try {
+        await onEnablePin(entered)
+        setPinWizardStep('idle')
+        setPinDraftFirst('')
+        setPinDraftInput('')
+        setPinSuccess('已开启本机 6 位数字 PIN 快捷解锁！下次锁屏直接点 6 个数字即可秒进。')
+      } catch (err) {
+        setPinError(err instanceof Error ? err.message : '设置 PIN 失败')
+        setPinDraftInput('')
+      } finally {
+        setPinBusy(false)
+      }
+    }
   }
 
   const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -220,7 +287,95 @@ export function SettingsModal({
         </div>
 
         <div className="p-5 space-y-6 max-h-[82vh] overflow-y-auto">
-          {/* 0. 指纹 / 面容生物识别一键解锁 */}
+          {/* 0. 6 位数字 PIN 快捷解锁（手机端 0 延迟推荐） */}
+          <section className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+              <Grid3x3 className="w-4 h-4 text-emerald-400" />
+              6 位数字 PIN 快捷解锁（手机 0 延迟推荐）
+            </h3>
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-medium text-zinc-200">
+                    {pinBinding
+                      ? '本设备已开启 6 位数字 PIN 快捷解锁'
+                      : '推荐手机端开启：0 毫秒瞬弹数字键盘，不卡 Google 服务'}
+                  </p>
+                  <p className="text-[11px] text-zinc-500 leading-relaxed">
+                    {pinBinding
+                      ? `设置于 ${new Date(pinBinding.createdAt).toLocaleString('zh-CN')} · 仅存本机且不上传云端，连续输错 ${pinBinding.maxAttempts} 次自动销毁回退长主密码。`
+                      : '可与指纹解锁自由共存或按设备单独选用；本机加密封装，连续输错 5 次自动销毁熔断。'}
+                  </p>
+                </div>
+
+                {pinWizardStep === 'idle' && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={startPinWizard}
+                      className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Grid3x3 className="w-3.5 h-3.5" />
+                      {pinBinding ? '修改 PIN' : '设置 6 位 PIN'}
+                    </button>
+                    {pinBinding && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onDisablePin()
+                          setPinSuccess('已关闭并清除本设备的 6 位 PIN 绑定')
+                        }}
+                        className="px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/35 text-xs font-medium text-rose-300 transition cursor-pointer"
+                      >
+                        关闭 PIN
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {pinWizardStep !== 'idle' && (
+                <div className="pt-3 border-t border-zinc-800/80 space-y-3">
+                  <PinPad
+                    value={pinDraftInput}
+                    onChange={(next) => {
+                      setPinDraftInput(next)
+                      if (pinError) setPinError(null)
+                    }}
+                    onComplete={(pin) => void handlePinWizardComplete(pin)}
+                    disabled={pinBusy}
+                    hasError={Boolean(pinError)}
+                    caption={
+                      pinBusy
+                        ? '正在本地加密封装 PIN...'
+                        : pinWizardStep === 'first'
+                          ? '第 1/2 步：请点击输入 6 位数字 PIN 码'
+                          : '第 2/2 步：请再次输入相同的 6 位 PIN 码确认'
+                    }
+                  />
+                  <div className="flex justify-center">
+                    <button
+                      type="button"
+                      onClick={cancelPinWizard}
+                      className="text-xs text-zinc-400 hover:text-zinc-200 cursor-pointer"
+                    >
+                      取消设置
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {pinError && (
+                <p className="text-xs text-rose-400 flex items-start gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{pinError}</span>
+                </p>
+              )}
+              {pinSuccess && <p className="text-xs text-emerald-400">{pinSuccess}</p>}
+            </div>
+          </section>
+
+          {/* 1. 指纹 / 面容生物识别一键解锁 */}
           <section className="space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
               <ScanFace className="w-4 h-4 text-emerald-400" />

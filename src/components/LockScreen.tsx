@@ -7,6 +7,7 @@ import {
   EyeOff,
   FileUp,
   Fingerprint,
+  Grid3x3,
   KeyRound,
   Lock,
   LogOut,
@@ -20,6 +21,7 @@ import type { EncryptedVaultEnvelope } from '../types/vault'
 import { isWebCryptoSupported } from '../lib/crypto'
 import { evaluatePasswordStrength } from '../lib/passwordGenerator'
 import { parseVaultBackupText } from '../lib/storage'
+import { PinPad } from './PinPad'
 
 interface LockScreenProps {
   isCloudConfigured: boolean
@@ -31,6 +33,8 @@ interface LockScreenProps {
   hasLocalMigrationCandidate: boolean
   biometricAvailable: boolean
   biometricEnabled: boolean
+  pinEnabled: boolean
+  pinRemainingAttempts: number
   fingerprint: string | null
   lastUpdatedAt: string | null
   onOpenCloudAuth: () => void
@@ -39,6 +43,7 @@ interface LockScreenProps {
   onCreateVault: (masterPassword: string) => Promise<void>
   onUnlockVault: (masterPassword: string) => Promise<void>
   onUnlockWithBiometric: () => Promise<void>
+  onUnlockWithPin: (pin: string) => Promise<void>
   onImportVault: (envelope: EncryptedVaultEnvelope, masterPassword: string) => Promise<void>
   onMigrateLocalToCloud: (masterPassword: string) => Promise<void>
 }
@@ -55,6 +60,8 @@ export function LockScreen({
   hasLocalMigrationCandidate,
   biometricAvailable,
   biometricEnabled,
+  pinEnabled,
+  pinRemainingAttempts,
   fingerprint,
   lastUpdatedAt,
   onOpenCloudAuth,
@@ -63,10 +70,14 @@ export function LockScreen({
   onCreateVault,
   onUnlockVault,
   onUnlockWithBiometric,
+  onUnlockWithPin,
   onImportVault,
   onMigrateLocalToCloud,
 }: LockScreenProps) {
   const [mode, setMode] = useState<Mode>(hasExistingVault ? 'unlock' : 'create')
+  const [unlockView, setUnlockView] = useState<'pin' | 'password'>(pinEnabled ? 'pin' : 'password')
+  const [pinInput, setPinInput] = useState('')
+  const [pinBusy, setPinBusy] = useState(false)
   const [preferOfflineView, setPreferOfflineView] = useState(false)
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -98,11 +109,32 @@ export function LockScreen({
     setError(null)
   }, [hasExistingVault, cloudUserEmail, isCloudMode, hasLocalMigrationCandidate])
 
+  // 当 PIN 状态变化时自动对齐默认解锁方式（开启 PIN 默认优先显示 PIN 键盘，熔断后自动回退主密码）
+  useEffect(() => {
+    setUnlockView(pinEnabled ? 'pin' : 'password')
+    setPinInput('')
+  }, [pinEnabled, cloudUserEmail])
+
   const switchMode = (nextMode: Mode) => {
     setMode(nextMode)
     setPassword('')
     setConfirmPassword('')
+    setPinInput('')
     setError(null)
+  }
+
+  const handlePinComplete = async (pin: string) => {
+    if (!cryptoSupported || busy || biometricBusy || pinBusy || cloudLoading) return
+    setError(null)
+    setPinBusy(true)
+    try {
+      await onUnlockWithPin(pin)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'PIN 解锁失败')
+      setPinInput('')
+    } finally {
+      setPinBusy(false)
+    }
   }
 
   const handleBiometricUnlock = async () => {
@@ -456,209 +488,287 @@ export function LockScreen({
                   </div>
                 )}
 
-                {/* 已开启指纹 / 面容一键解锁时，首推硬件生物识别大按钮 */}
-                {mode === 'unlock' && biometricEnabled && !cloudLoading && (
-                  <div className="space-y-3">
-                    <button
-                      type="button"
-                      disabled={!cryptoSupported || busy || biometricBusy}
-                      onClick={() => void handleBiometricUnlock()}
-                      className="w-full py-3.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold text-sm transition shadow-[0_0_28px_rgba(16,185,129,0.28)] cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-2.5"
-                    >
-                      {biometricBusy ? (
-                        <>
-                          <span className="w-4 h-4 rounded-full border-2 border-zinc-950/30 border-t-zinc-950 animate-spin" />
-                          正在验证指纹 / 面容并硬件解封...
-                        </>
-                      ) : (
-                        <>
-                          <ScanFace className="w-5 h-5" />
-                          使用指纹 / 面容一键解锁
-                        </>
-                      )}
-                    </button>
+                {/* 模式一：6 位数字 PIN 极速解锁（0 延迟瞬开，支持与指纹/主密码自由切换） */}
+                {mode === 'unlock' && pinEnabled && unlockView === 'pin' && !cloudLoading ? (
+                  <div className="space-y-4">
+                    <PinPad
+                      value={pinInput}
+                      onChange={(next) => {
+                        setPinInput(next)
+                        if (error) setError(null)
+                      }}
+                      onComplete={(pin) => void handlePinComplete(pin)}
+                      disabled={!cryptoSupported || pinBusy || biometricBusy}
+                      hasError={Boolean(error)}
+                      caption={
+                        pinBusy
+                          ? '正在极速验证 PIN 并本地解密...'
+                          : pinRemainingAttempts < 5
+                            ? `输入 6 位快捷 PIN 码（剩余 ${pinRemainingAttempts} 次机会）`
+                            : '输入本机 6 位快捷 PIN 码（输满自动进入）'
+                      }
+                    />
 
-                    <div className="flex items-center gap-3 text-[11px] text-zinc-600">
-                      <div className="h-px flex-1 bg-zinc-800" />
-                      <span>或手动输入主密码</span>
-                      <div className="h-px flex-1 bg-zinc-800" />
+                    {error && (
+                      <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                        <span>{error}</span>
+                      </div>
+                    )}
+
+                    <div className="pt-2 border-t border-zinc-800/80 flex items-center justify-center gap-4 text-xs">
+                      {biometricEnabled && (
+                        <button
+                          type="button"
+                          disabled={biometricBusy || pinBusy}
+                          onClick={() => void handleBiometricUnlock()}
+                          className="inline-flex items-center gap-1.5 text-emerald-400 hover:text-emerald-300 transition cursor-pointer disabled:opacity-50"
+                        >
+                          <ScanFace className="w-3.5 h-3.5" />
+                          {biometricBusy ? '指纹验证中...' : '改用指纹 / 面容'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={pinBusy}
+                        onClick={() => {
+                          setUnlockView('password')
+                          setError(null)
+                        }}
+                        className="inline-flex items-center gap-1.5 text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                        改用长主密码解锁
+                      </button>
                     </div>
                   </div>
-                )}
+                ) : (
+                  <>
+                    {/* 已开启 PIN 但临时切到长主密码时，提供一键返回 PIN 键盘入口 */}
+                    {mode === 'unlock' && pinEnabled && unlockView === 'password' && !cloudLoading && (
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setUnlockView('pin')
+                            setError(null)
+                          }}
+                          className="inline-flex items-center gap-1.5 text-xs text-emerald-400 hover:text-emerald-300 transition cursor-pointer"
+                        >
+                          <Grid3x3 className="w-3.5 h-3.5" />
+                          切回 6 位 PIN 快捷解锁
+                        </button>
+                      </div>
+                    )}
 
-                {mode === 'migrate' && (
-                  <div className="rounded-xl bg-zinc-950/80 border border-emerald-500/30 px-3.5 py-3 text-xs text-zinc-300 leading-relaxed">
-                    请输入你原来本机保险箱的<strong className="text-emerald-300">主密码</strong>
-                    ：验证解密无误后，将原封不动地以加密密文上传至你的 Supabase 云账号。
-                  </div>
-                )}
+                    {/* 已开启指纹 / 面容一键解锁时，首推硬件生物识别大按钮 */}
+                    {mode === 'unlock' && biometricEnabled && !cloudLoading && (
+                      <div className="space-y-3">
+                        <button
+                          type="button"
+                          disabled={!cryptoSupported || busy || biometricBusy}
+                          onClick={() => void handleBiometricUnlock()}
+                          className="w-full py-3.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 font-semibold text-sm transition shadow-[0_0_28px_rgba(16,185,129,0.28)] cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-2.5"
+                        >
+                          {biometricBusy ? (
+                            <>
+                              <span className="w-4 h-4 rounded-full border-2 border-zinc-950/30 border-t-zinc-950 animate-spin" />
+                              正在验证指纹 / 面容并硬件解封...
+                            </>
+                          ) : (
+                            <>
+                              <ScanFace className="w-5 h-5" />
+                              使用指纹 / 面容一键解锁
+                            </>
+                          )}
+                        </button>
 
-                {mode === 'import' && (
-                  <div className="space-y-2">
-                    <label className="block text-xs font-medium text-zinc-300">
-                      选择加密备份文件（.vault.json）
-                    </label>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".json,.vault"
-                      onChange={handleFileChange}
-                      className="hidden"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="w-full rounded-xl border border-dashed border-zinc-700 hover:border-emerald-500/60 bg-zinc-950/60 px-4 py-5 text-center transition cursor-pointer group"
-                    >
-                      <FileUp className="w-6 h-6 text-zinc-500 group-hover:text-emerald-400 mx-auto mb-2 transition" />
-                      {importedFileName ? (
-                        <div>
-                          <p className="text-xs font-mono text-emerald-300 break-all">
-                            {importedFileName}
-                          </p>
-                          <p className="text-[11px] text-zinc-500 mt-1">
-                            密文格式校验通过，点击可重新选择
-                          </p>
+                        <div className="flex items-center gap-3 text-[11px] text-zinc-600">
+                          <div className="h-px flex-1 bg-zinc-800" />
+                          <span>或手动输入主密码</span>
+                          <div className="h-px flex-1 bg-zinc-800" />
                         </div>
-                      ) : (
-                        <div>
-                          <p className="text-xs text-zinc-300">点击选择本地 .vault.json 加密备份</p>
-                          <p className="text-[11px] text-zinc-500 mt-1">
-                            导入前会验证主密码解密成功，确保文件未损坏
+                      </div>
+                    )}
+
+                    {mode === 'migrate' && (
+                      <div className="rounded-xl bg-zinc-950/80 border border-emerald-500/30 px-3.5 py-3 text-xs text-zinc-300 leading-relaxed">
+                        请输入你原来本机保险箱的<strong className="text-emerald-300">主密码</strong>
+                        ：验证解密无误后，将原封不动地以加密密文上传至你的 Supabase 云账号。
+                      </div>
+                    )}
+
+                    {mode === 'import' && (
+                      <div className="space-y-2">
+                        <label className="block text-xs font-medium text-zinc-300">
+                          选择加密备份文件（.vault.json）
+                        </label>
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          accept=".json,.vault"
+                          onChange={handleFileChange}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="w-full rounded-xl border border-dashed border-zinc-700 hover:border-emerald-500/60 bg-zinc-950/60 px-4 py-5 text-center transition cursor-pointer group"
+                        >
+                          <FileUp className="w-6 h-6 text-zinc-500 group-hover:text-emerald-400 mx-auto mb-2 transition" />
+                          {importedFileName ? (
+                            <div>
+                              <p className="text-xs font-mono text-emerald-300 break-all">
+                                {importedFileName}
+                              </p>
+                              <p className="text-[11px] text-zinc-500 mt-1">
+                                密文格式校验通过，点击可重新选择
+                              </p>
+                            </div>
+                          ) : (
+                            <div>
+                              <p className="text-xs text-zinc-300">点击选择本地 .vault.json 加密备份</p>
+                              <p className="text-[11px] text-zinc-500 mt-1">
+                                导入前会验证主密码解密成功，确保文件未损坏
+                              </p>
+                            </div>
+                          )}
+                        </button>
+                        {hasExistingVault && (
+                          <p className="text-[11px] text-amber-400/90 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            验证解密成功后，将覆盖当前{isCloudMode ? '云端' : '本机'}保险箱数据
                           </p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* 保险箱主密码输入框 */}
+                    <div className="space-y-2">
+                      <label className="block text-xs font-medium text-zinc-300">
+                        {mode === 'create'
+                          ? '设置保险箱主密码（仅本地加解密，永不上传）'
+                          : mode === 'import'
+                            ? '输入该备份文件对应的主密码'
+                            : mode === 'migrate'
+                              ? '输入原本地保险箱主密码'
+                              : '输入保险箱主密码'}
+                      </label>
+                      <div className="relative">
+                        <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder={
+                            mode === 'create'
+                              ? '至少 8 位，建议字母 + 数字 + 符号'
+                              : '输入主密码解锁'
+                          }
+                          autoFocus={!biometricEnabled && !pinEnabled}
+                          autoComplete={mode === 'create' ? 'new-password' : 'current-password'}
+                          className="w-full rounded-xl bg-zinc-950 border border-zinc-800 focus:border-emerald-500/70 focus:ring-2 focus:ring-emerald-500/20 pl-10 pr-10 py-2.5 text-sm font-mono text-zinc-100 placeholder:text-zinc-600 placeholder:font-sans outline-none transition"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((prev) => !prev)}
+                          aria-label={showPassword ? '隐藏主密码' : '显示主密码'}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+
+                      {mode === 'create' && password.length > 0 && (
+                        <div className="pt-1 space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-zinc-500">
+                              主密码强度（熵值 {strength.entropyBits} bits）
+                            </span>
+                            <span className={`font-medium ${strength.textClass}`}>
+                              {strength.label}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1.5">
+                            {[1, 2, 3, 4].map((level) => (
+                              <div
+                                key={level}
+                                className={`h-1 rounded-full transition-colors ${
+                                  strength.score >= level ? strength.barClass : 'bg-zinc-800'
+                                }`}
+                              />
+                            ))}
+                          </div>
                         </div>
                       )}
+                    </div>
+
+                    {mode === 'create' && (
+                      <div className="space-y-2">
+                        <label className="block text-xs font-medium text-zinc-300">
+                          确认保险箱主密码
+                        </label>
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          value={confirmPassword}
+                          onChange={(e) => setConfirmPassword(e.target.value)}
+                          placeholder="再次输入主密码确认"
+                          autoComplete="new-password"
+                          className="w-full rounded-xl bg-zinc-950 border border-zinc-800 focus:border-emerald-500/70 focus:ring-2 focus:ring-emerald-500/20 px-3.5 py-2.5 text-sm font-mono text-zinc-100 placeholder:text-zinc-600 placeholder:font-sans outline-none transition"
+                        />
+                      </div>
+                    )}
+
+                    {error && (
+                      <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                        <span>{error}</span>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={!cryptoSupported || busy || biometricBusy || cloudLoading}
+                      className={`w-full py-2.5 px-4 rounded-xl font-semibold text-sm transition cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-2 ${
+                        mode === 'unlock' && biometricEnabled
+                          ? 'bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 disabled:opacity-50'
+                          : 'bg-emerald-500 hover:bg-emerald-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 shadow-[0_0_24px_rgba(16,185,129,0.22)]'
+                      }`}
+                    >
+                      {busy ? (
+                        <>
+                          <span className="w-4 h-4 rounded-full border-2 border-current/30 border-t-current animate-spin" />
+                          正在执行 PBKDF2 密钥派生...
+                        </>
+                      ) : mode === 'create' ? (
+                        isCloudMode ? '加密初始化并同步到云端' : '加密初始化本地保险箱'
+                      ) : mode === 'migrate' ? (
+                        '验证主密码并一键迁移上云'
+                      ) : mode === 'import' ? (
+                        isCloudMode ? '验证解密并覆盖上传云端' : '验证主密码并导入恢复'
+                      ) : (
+                        '解密并进入保险箱'
+                      )}
                     </button>
-                    {hasExistingVault && (
-                      <p className="text-[11px] text-amber-400/90 flex items-center gap-1.5">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        验证解密成功后，将覆盖当前{isCloudMode ? '云端' : '本机'}保险箱数据
+
+                    {mode === 'unlock' && !pinEnabled && !cloudLoading && (
+                      <p className="text-center text-[11px] text-zinc-500">
+                        提示：解锁进入后可在设置中开启「6 位数字 PIN」
+                        {biometricAvailable ? '或「指纹 / 面容」' : ''}快捷解锁
                       </p>
                     )}
-                  </div>
-                )}
 
-                {/* 保险箱主密码输入框 */}
-                <div className="space-y-2">
-                  <label className="block text-xs font-medium text-zinc-300">
-                    {mode === 'create'
-                      ? '设置保险箱主密码（仅本地加解密，永不上传）'
-                      : mode === 'import'
-                        ? '输入该备份文件对应的主密码'
-                        : mode === 'migrate'
-                          ? '输入原本地保险箱主密码'
-                          : '输入保险箱主密码'}
-                  </label>
-                  <div className="relative">
-                    <KeyRound className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder={
-                        mode === 'create' ? '至少 8 位，建议字母 + 数字 + 符号' : '输入主密码解锁'
-                      }
-                      autoFocus={!biometricEnabled}
-                      autoComplete={mode === 'create' ? 'new-password' : 'current-password'}
-                      className="w-full rounded-xl bg-zinc-950 border border-zinc-800 focus:border-emerald-500/70 focus:ring-2 focus:ring-emerald-500/20 pl-10 pr-10 py-2.5 text-sm font-mono text-zinc-100 placeholder:text-zinc-600 placeholder:font-sans outline-none transition"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
-                      aria-label={showPassword ? '隐藏主密码' : '显示主密码'}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-300 cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-
-                  {mode === 'create' && password.length > 0 && (
-                    <div className="pt-1 space-y-1.5">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-zinc-500">
-                          主密码强度（熵值 {strength.entropyBits} bits）
-                        </span>
-                        <span className={`font-medium ${strength.textClass}`}>
-                          {strength.label}
-                        </span>
+                    {mode === 'create' && (
+                      <div className="rounded-xl bg-amber-500/5 border border-amber-500/20 p-3 text-[11px] leading-relaxed text-amber-200/80">
+                        <p className="font-medium text-amber-300 mb-1">零知识安全须知</p>
+                        <p>
+                          {isCloudMode
+                            ? 'Supabase 只会收到浏览器本地加密后的密文，无法帮你找回「保险箱主密码」。请牢记主密码并偶尔导出 .vault.json 离线兜底。'
+                            : '纯本地模式无任何后台找回通道。请务必牢记主密码，并在录入重要账号后定期导出 .vault.json 密文备份。'}
+                        </p>
                       </div>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {[1, 2, 3, 4].map((level) => (
-                          <div
-                            key={level}
-                            className={`h-1 rounded-full transition-colors ${
-                              strength.score >= level ? strength.barClass : 'bg-zinc-800'
-                            }`}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {mode === 'create' && (
-                  <div className="space-y-2">
-                    <label className="block text-xs font-medium text-zinc-300">
-                      确认保险箱主密码
-                    </label>
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="再次输入主密码确认"
-                      autoComplete="new-password"
-                      className="w-full rounded-xl bg-zinc-950 border border-zinc-800 focus:border-emerald-500/70 focus:ring-2 focus:ring-emerald-500/20 px-3.5 py-2.5 text-sm font-mono text-zinc-100 placeholder:text-zinc-600 placeholder:font-sans outline-none transition"
-                    />
-                  </div>
-                )}
-
-                {error && (
-                  <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300 flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-                    <span>{error}</span>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={!cryptoSupported || busy || biometricBusy || cloudLoading}
-                  className={`w-full py-2.5 px-4 rounded-xl font-semibold text-sm transition cursor-pointer disabled:cursor-not-allowed flex items-center justify-center gap-2 ${
-                    mode === 'unlock' && biometricEnabled
-                      ? 'bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-zinc-100 disabled:opacity-50'
-                      : 'bg-emerald-500 hover:bg-emerald-400 disabled:bg-zinc-800 disabled:text-zinc-500 text-zinc-950 shadow-[0_0_24px_rgba(16,185,129,0.22)]'
-                  }`}
-                >
-                  {busy ? (
-                    <>
-                      <span className="w-4 h-4 rounded-full border-2 border-current/30 border-t-current animate-spin" />
-                      正在执行 PBKDF2 密钥派生...
-                    </>
-                  ) : mode === 'create' ? (
-                    isCloudMode ? '加密初始化并同步到云端' : '加密初始化本地保险箱'
-                  ) : mode === 'migrate' ? (
-                    '验证主密码并一键迁移上云'
-                  ) : mode === 'import' ? (
-                    isCloudMode ? '验证解密并覆盖上传云端' : '验证主密码并导入恢复'
-                  ) : (
-                    '解密并进入保险箱'
-                  )}
-                </button>
-
-                {mode === 'unlock' && biometricAvailable && !biometricEnabled && !cloudLoading && (
-                  <p className="text-center text-[11px] text-zinc-500">
-                    提示：本次用主密码进入后，可在顶部提示或设置中开启「指纹 / 面容一键解锁」
-                  </p>
-                )}
-
-                {mode === 'create' && (
-                  <div className="rounded-xl bg-amber-500/5 border border-amber-500/20 p-3 text-[11px] leading-relaxed text-amber-200/80">
-                    <p className="font-medium text-amber-300 mb-1">零知识安全须知</p>
-                    <p>
-                      {isCloudMode
-                        ? 'Supabase 只会收到浏览器本地加密后的密文，无法帮你找回「保险箱主密码」。请牢记主密码并偶尔导出 .vault.json 离线兜底。'
-                        : '纯本地模式无任何后台找回通道。请务必牢记主密码，并在录入重要账号后定期导出 .vault.json 密文备份。'}
-                    </p>
-                  </div>
+                    )}
+                  </>
                 )}
               </form>
             </div>

@@ -44,6 +44,15 @@ import {
   unlockSecretWithBiometric,
   type BiometricBindingRecord,
 } from './lib/biometric'
+import {
+  clearPinBinding,
+  getPinScope,
+  loadPinBinding,
+  PinUnlockError,
+  setupPinUnlock,
+  unlockSecretWithPin,
+  type PinBindingRecord,
+} from './lib/pinUnlock'
 import { getTodayDateString } from './lib/reminder'
 import { LockScreen } from './components/LockScreen'
 import { VaultDashboard } from './components/VaultDashboard'
@@ -93,6 +102,9 @@ export function App() {
   const [biometricAvailable, setBiometricAvailable] = useState(false)
   const [biometricBinding, setBiometricBinding] = useState<BiometricBindingRecord | null>(() =>
     loadBiometricBinding(getBiometricScope(null)),
+  )
+  const [pinBinding, setPinBinding] = useState<PinBindingRecord | null>(() =>
+    loadPinBinding(getPinScope(null)),
   )
   const [remainingLockSeconds, setRemainingLockSeconds] = useState<number | null>(null)
   const [toast, setToast] = useState<ToastMessage | null>(null)
@@ -231,6 +243,7 @@ export function App() {
   }, [loadCloudStateForUser, lockVault])
 
   const currentBiometricScope = getBiometricScope(cloudUser?.id ?? null)
+  const currentPinScope = getPinScope(cloudUser?.id ?? null)
 
   // 检测设备是否支持平台指纹 / 面容 / Windows Hello
   useEffect(() => {
@@ -243,10 +256,11 @@ export function App() {
     }
   }, [])
 
-  // 当云账号作用域变化时，加载对应作用域的本机指纹绑定
+  // 当云账号作用域变化时，加载对应作用域的本机指纹与 PIN 绑定
   useEffect(() => {
     setBiometricBinding(loadBiometricBinding(currentBiometricScope))
-  }, [currentBiometricScope])
+    setPinBinding(loadPinBinding(currentPinScope))
+  }, [currentBiometricScope, currentPinScope])
 
   // 计算密文短指纹
   useEffect(() => {
@@ -466,6 +480,89 @@ export function App() {
     clearBiometricBinding(currentBiometricScope)
     setBiometricBinding(null)
     showToast('已关闭本设备指纹 / 面容解锁并清除绑定凭据', 'info')
+  }
+
+  const handleEnablePin = async (pin: string) => {
+    const pwd = masterPasswordRef.current
+    if (!pwd) {
+      throw new Error('保险箱已锁定，请先解锁后再设置 6 位 PIN')
+    }
+    const record = await setupPinUnlock(currentPinScope, pin, {
+      masterPassword: pwd,
+      cachedSession: derivedSessionRef.current ?? undefined,
+    })
+    setPinBinding(record)
+    showToast('已开启 6 位数字 PIN 快捷解锁（错 5 次自动熔断销毁）')
+  }
+
+  const handleDisablePin = () => {
+    clearPinBinding(currentPinScope)
+    setPinBinding(null)
+    showToast('已关闭本设备 6 位数字 PIN 解锁', 'info')
+  }
+
+  const handleUnlockWithPin = async (pin: string) => {
+    if (!envelope) {
+      throw new Error('未找到加密保险箱数据')
+    }
+
+    let secret: Awaited<ReturnType<typeof unlockSecretWithPin>>['secret']
+    let pinMs: number
+    try {
+      const unlocked = await unlockSecretWithPin(currentPinScope, pin)
+      secret = unlocked.secret
+      pinMs = unlocked.pinMs
+      // 刷新可能已重置的 failedAttempts 状态
+      setPinBinding(loadPinBinding(currentPinScope))
+    } catch (err) {
+      // 同步刷新最新失败次数或熔断清空状态
+      setPinBinding(loadPinBinding(currentPinScope))
+      if (err instanceof PinUnlockError && err.wiped) {
+        showToast('PIN 输错已达上限，已自动销毁本机 PIN，请改用长主密码', 'info')
+      }
+      throw err
+    }
+
+    const decryptStart = performance.now()
+    const formatDuration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`)
+
+    if (
+      secret.cachedSession &&
+      secret.cachedSession.salt === envelope.salt &&
+      secret.cachedSession.iterations === envelope.iterations
+    ) {
+      try {
+        const decrypted = await decryptVaultWithDerivedSession(envelope, secret.cachedSession)
+        const decryptMs = Math.max(1, Math.round(performance.now() - decryptStart))
+        masterPasswordRef.current = secret.masterPassword
+        derivedSessionRef.current = secret.cachedSession
+        setPayload(decrypted)
+        showToast(
+          `PIN 极速解锁（校验 ${formatDuration(pinMs)} · 解密 ${decryptMs}ms）`,
+        )
+        return
+      } catch {
+        // 缓存校验失败则回退主密码解密
+      }
+    }
+
+    try {
+      const { payload: decrypted, session } = await unlockVaultAndGetSession(
+        envelope,
+        secret.masterPassword,
+      )
+      const decryptMs = Math.max(1, Math.round(performance.now() - decryptStart))
+      masterPasswordRef.current = secret.masterPassword
+      derivedSessionRef.current = session
+      setPayload(decrypted)
+      showToast(`PIN 解锁成功（校验 ${formatDuration(pinMs)} · 解密 ${formatDuration(decryptMs)}）`)
+    } catch {
+      clearPinBinding(currentPinScope)
+      setPinBinding(null)
+      throw new Error(
+        '保险箱主密码已在其他设备变更，已自动清除过期 PIN 绑定，请先输入新主密码进入后重新设置',
+      )
+    }
   }
 
   const handleUnlockWithBiometric = async () => {
@@ -772,9 +869,13 @@ export function App() {
       clearBiometricBinding(currentBiometricScope)
       setBiometricBinding(null)
     }
+    if (pinBinding) {
+      clearPinBinding(currentPinScope)
+      setPinBinding(null)
+    }
     showToast(
       cloudUser
-        ? '主密码已更换并同步至云端（本机旧指纹绑定已自动失效，可按需重新开启）'
+        ? '主密码已更换并同步至云端（本机旧指纹/PIN 已自动失效，可按需重新开启）'
         : '主密码已更换并重新加密落盘',
     )
   }
@@ -782,6 +883,8 @@ export function App() {
   const handleResetVault = async () => {
     clearBiometricBinding(currentBiometricScope)
     setBiometricBinding(null)
+    clearPinBinding(currentPinScope)
+    setPinBinding(null)
     if (cloudUser) {
       await deleteCloudVault(cloudUser.id)
       clearCloudVaultCache(cloudUser.id)
@@ -881,6 +984,10 @@ export function App() {
           hasLocalMigrationCandidate={localLegacyVaultExists}
           biometricAvailable={biometricAvailable}
           biometricEnabled={biometricBinding !== null}
+          pinEnabled={pinBinding !== null}
+          pinRemainingAttempts={
+            pinBinding ? Math.max(0, pinBinding.maxAttempts - pinBinding.failedAttempts) : 0
+          }
           fingerprint={fingerprint}
           lastUpdatedAt={envelope?.updatedAt ?? null}
           onOpenCloudAuth={() => setCloudAuthOpen(true)}
@@ -891,6 +998,7 @@ export function App() {
           onCreateVault={handleCreateVault}
           onUnlockVault={handleUnlockVault}
           onUnlockWithBiometric={handleUnlockWithBiometric}
+          onUnlockWithPin={handleUnlockWithPin}
           onImportVault={handleImportVault}
           onMigrateLocalToCloud={handleMigrateLocalToCloud}
         />
@@ -959,12 +1067,15 @@ export function App() {
           cloudRevision={cloudRevision}
           biometricAvailable={biometricAvailable}
           biometricBinding={biometricBinding}
+          pinBinding={pinBinding}
           onClose={() => setSettingsOpen(false)}
           onOpenCloudAuth={() => setCloudAuthOpen(true)}
           onCloudSignOut={handleCloudSignOut}
           onPullCloudLatest={handlePullCloudLatest}
           onEnableBiometric={handleEnableBiometric}
           onDisableBiometric={handleDisableBiometric}
+          onEnablePin={handleEnablePin}
+          onDisablePin={handleDisablePin}
           onUpdateAutoLock={handleUpdateAutoLock}
           onExportBackup={handleExportBackup}
           onImportBackup={handleImportVault}
