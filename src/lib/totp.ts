@@ -8,6 +8,7 @@ export interface ParsedTotpConfig {
   digits: number
   period: number
   issuer?: string
+  accountName?: string
 }
 
 export interface TotpCodeResult {
@@ -94,7 +95,27 @@ export function parseTotpInput(input: string): ParsedTotpConfig {
       Number.isFinite(periodParam) && periodParam >= 10 && periodParam <= 120
         ? Math.floor(periodParam)
         : 30
-    const issuer = parsed.searchParams.get('issuer')?.trim() || undefined
+
+    let rawLabel = ''
+    try {
+      rawLabel = decodeURIComponent(parsed.pathname.replace(/^\/+/, '')).trim()
+    } catch {
+      rawLabel = parsed.pathname.replace(/^\/+/, '').trim()
+    }
+
+    let labelIssuer: string | undefined
+    let accountName: string | undefined
+    if (rawLabel) {
+      const colonIdx = rawLabel.indexOf(':')
+      if (colonIdx !== -1) {
+        labelIssuer = rawLabel.slice(0, colonIdx).trim() || undefined
+        accountName = rawLabel.slice(colonIdx + 1).trim() || undefined
+      } else {
+        accountName = rawLabel
+      }
+    }
+
+    const issuer = parsed.searchParams.get('issuer')?.trim() || labelIssuer || undefined
 
     return {
       secret,
@@ -102,6 +123,7 @@ export function parseTotpInput(input: string): ParsedTotpConfig {
       digits,
       period,
       issuer,
+      accountName,
     }
   }
 

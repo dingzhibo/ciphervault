@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Eye, EyeOff, KeyRound, Link2, Plus, Sparkles, X } from 'lucide-react'
+import { Eye, EyeOff, KeyRound, Link2, Plus, QrCode, Sparkles, X } from 'lucide-react'
 import {
   BINDING_TYPES,
   BINDING_TYPE_MAP,
@@ -17,6 +17,7 @@ import {
 } from '../lib/passwordGenerator'
 import { getTodayDateString } from '../lib/reminder'
 import { generateTotpCode, parseTotpInput } from '../lib/totp'
+import { QrScannerModal, type ScannedTotpResult } from './QrScannerModal'
 
 export type EntryFormInput = Omit<
   VaultEntry,
@@ -69,8 +70,20 @@ export function EntryModal({
   const [isPinned, setIsPinned] = useState<boolean>(initialEntry?.isPinned ?? false)
 
   const [showPassword, setShowPassword] = useState(false)
+  const [scannerOpen, setScannerOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+
+  const handleQrDetected = ({ raw, parsed }: ScannedTotpResult) => {
+    setTotpSecret(raw)
+    if (!title.trim() && parsed.issuer) {
+      setTitle(parsed.issuer)
+    }
+    if (!username.trim() && parsed.accountName) {
+      setUsername(parsed.accountName)
+    }
+    setScannerOpen(false)
+  }
 
   const strength = evaluatePasswordStrength(password)
 
@@ -342,25 +355,33 @@ export function EntryModal({
           </div>
 
           {/* 2FA TOTP 二步验证密钥 */}
-          <div className="space-y-1.5 rounded-xl bg-emerald-500/5 border border-emerald-500/20 p-3.5">
-            <div className="flex items-center justify-between gap-2">
+          <div className="space-y-2 rounded-xl bg-emerald-500/5 border border-emerald-500/20 p-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <label className="text-xs font-medium text-emerald-300 inline-flex items-center gap-1.5">
                 <KeyRound className="w-3.5 h-3.5" />
-                2FA 动态验证码密钥（可选，支持 TOTP）
+                2FA 动态验证码密钥（可选，支持扫码或粘贴）
               </label>
-              {totpPreview && (
-                <span className="text-xs font-mono font-semibold text-emerald-300">
-                  预览: {totpPreview}
-                </span>
-              )}
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-300 transition cursor-pointer"
+              >
+                <QrCode className="w-3.5 h-3.5" />
+                扫码 / 选图
+              </button>
             </div>
             <input
               type="text"
               value={totpSecret}
               onChange={(e) => setTotpSecret(e.target.value)}
-              placeholder="粘贴 Base32 密钥（如 JBSWY3DPEHPK3PXP）或 otpauth://totp/... 链接"
+              placeholder="点击右上角扫码，或手动粘贴 Base32 密钥 / otpauth://totp/... 链接"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 placeholder:font-sans outline-none"
             />
+            {totpPreview && (
+              <p className="text-xs font-mono font-semibold text-emerald-300">
+                实时动态码预览：{totpPreview}
+              </p>
+            )}
             {totpWarning && <p className="text-[11px] text-rose-400">{totpWarning}</p>}
           </div>
 
@@ -536,6 +557,13 @@ export function EntryModal({
           </div>
         </form>
       </div>
+
+      {scannerOpen && (
+        <QrScannerModal
+          onClose={() => setScannerOpen(false)}
+          onDetected={handleQrDetected}
+        />
+      )}
     </div>
   )
 }

@@ -31,11 +31,18 @@ describe('RFC 6238 TOTP 2FA generator', () => {
     })
 
     const parsedUri = parseTotpInput(
-      'otpauth://totp/GitHub:dingzhibo?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA256&digits=6&period=30',
+      'otpauth://totp/GitHub:dingzhibo%40gmail.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub&algorithm=SHA256&digits=6&period=30',
     )
     expect(parsedUri.issuer).toBe('GitHub')
+    expect(parsedUri.accountName).toBe('dingzhibo@gmail.com')
     expect(parsedUri.algorithm).toBe('SHA-256')
     expect(parsedUri.secret).toBe('JBSWY3DPEHPK3PXP')
+
+    const parsedFallbackIssuer = parseTotpInput(
+      'otpauth://totp/Google:test%40gmail.com?secret=JBSWY3DPEHPK3PXP',
+    )
+    expect(parsedFallbackIssuer.issuer).toBe('Google')
+    expect(parsedFallbackIssuer.accountName).toBe('test@gmail.com')
   })
 
   it('rejects malformed secrets and unsupported otpauth types', () => {
