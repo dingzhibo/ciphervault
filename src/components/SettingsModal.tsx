@@ -20,7 +20,10 @@ import {
   type EncryptedVaultEnvelope,
   type VaultSettings,
 } from '../types/vault'
-import type { BiometricBindingRecord } from '../lib/biometric'
+import {
+  isNativeAndroidBiometricRuntime,
+  type BiometricStatusInfo,
+} from '../lib/biometric'
 import type { PinBindingRecord } from '../lib/pinUnlock'
 import { parseVaultBackupText } from '../lib/storage'
 import { PinPad } from './PinPad'
@@ -32,7 +35,7 @@ interface SettingsModalProps {
   cloudUserEmail: string | null
   cloudRevision: number | null
   biometricAvailable: boolean
-  biometricBinding: BiometricBindingRecord | null
+  biometricBinding: BiometricStatusInfo | null
   pinBinding: PinBindingRecord | null
   onClose: () => void
   onOpenCloudAuth: () => void
@@ -379,26 +382,36 @@ export function SettingsModal({
           <section className="space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
               <ScanFace className="w-4 h-4 text-emerald-400" />
-              指纹 / 面容一键解锁（WebAuthn PRF 硬件加密）
+              {isNativeAndroidBiometricRuntime()
+                ? '指纹 / 面容一键解锁（安卓原生安全芯片 · 离线秒开）'
+                : '指纹 / 面容一键解锁（WebAuthn PRF 硬件加密）'}
             </h3>
             <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-4 space-y-3">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="space-y-1">
                   <p className="text-xs font-medium text-zinc-200">
                     {biometricBinding
-                      ? biometricBinding.fastUnlockReady
-                        ? '本设备已开启「极速」指纹 / 面容解锁'
-                        : '本设备已开启指纹解锁（可升级为极速模式）'
+                      ? biometricBinding.engine === 'android-keystore'
+                        ? '已开启安卓原生安全芯片指纹解锁（0.1 秒离线秒弹）'
+                        : biometricBinding.fastUnlockReady
+                          ? '本设备已开启「极速」指纹 / 面容解锁'
+                          : '本设备已开启指纹解锁（可升级为极速模式）'
                       : biometricAvailable
-                        ? '本设备支持指纹 / 面容 / Windows Hello 解锁'
-                        : '当前浏览器未检测到平台生物识别认证器'}
+                        ? isNativeAndroidBiometricRuntime()
+                          ? '本机已就绪安卓底层硬件指纹，不走 Google 服务秒开'
+                          : '本设备支持指纹 / 面容 / Windows Hello 解锁'
+                        : '当前设备未检测到可用的指纹 / 面容硬件认证器'}
                   </p>
                   <p className="text-[11px] text-zinc-500 leading-relaxed">
                     {biometricBinding
-                      ? biometricBinding.fastUnlockReady
-                        ? `绑定于 ${new Date(biometricBinding.createdAt).toLocaleString('zh-CN')} · 已硬件缓存派生密钥，按完指纹跳过 60 万次哈希仅需几毫秒。`
-                        : `绑定于 ${new Date(biometricBinding.createdAt).toLocaleString('zh-CN')} · 旧版绑定每次仍需重跑 60 万次哈希，点击「升级极速模式」即可秒开。`
-                      : '仅用当前设备安全芯片通过 WebAuthn PRF 派生密钥加密封装，绝不明文落盘。'}
+                      ? biometricBinding.engine === 'android-keystore'
+                        ? `绑定于 ${new Date(biometricBinding.createdAt).toLocaleString('zh-CN')} · 由 AndroidKeyStore 芯片硬件密钥加密，纯离线秒弹且绝不上传云端。`
+                        : biometricBinding.fastUnlockReady
+                          ? `绑定于 ${new Date(biometricBinding.createdAt).toLocaleString('zh-CN')} · 已硬件缓存派生密钥，按完指纹跳过 60 万次哈希仅需几毫秒。`
+                          : `绑定于 ${new Date(biometricBinding.createdAt).toLocaleString('zh-CN')} · 旧版绑定每次仍需重跑 60 万次哈希，点击「升级极速模式」即可秒开。`
+                      : isNativeAndroidBiometricRuntime()
+                        ? '使用安卓底层 BiometricPrompt + AndroidKeyStore 硬件加密，0 联网秒弹，和原生银行 App 一样快。'
+                        : '仅用当前设备安全芯片通过 WebAuthn PRF 派生密钥加密封装，绝不明文落盘。'}
                   </p>
                 </div>
 

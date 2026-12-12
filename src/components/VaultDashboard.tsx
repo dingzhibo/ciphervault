@@ -176,7 +176,7 @@ export function VaultDashboard({
   return (
     <div className="min-h-screen bg-[#09090B] bg-geek-grid flex flex-col">
       {/* 顶部毛玻璃导航栏 */}
-      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#09090B]/80 backdrop-blur-xl">
+      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#09090B]/80 backdrop-blur-xl safe-pt">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center shrink-0">

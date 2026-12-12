@@ -39,10 +39,10 @@ import {
   clearBiometricBinding,
   getBiometricScope,
   isPlatformBiometricAvailable,
-  loadBiometricBinding,
+  loadBiometricStatus,
   registerBiometricUnlock,
   unlockSecretWithBiometric,
-  type BiometricBindingRecord,
+  type BiometricStatusInfo,
 } from './lib/biometric'
 import {
   clearPinBinding,
@@ -100,9 +100,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [cloudAuthOpen, setCloudAuthOpen] = useState(false)
   const [biometricAvailable, setBiometricAvailable] = useState(false)
-  const [biometricBinding, setBiometricBinding] = useState<BiometricBindingRecord | null>(() =>
-    loadBiometricBinding(getBiometricScope(null)),
-  )
+  const [biometricBinding, setBiometricBinding] = useState<BiometricStatusInfo | null>(null)
   const [pinBinding, setPinBinding] = useState<PinBindingRecord | null>(() =>
     loadPinBinding(getPinScope(null)),
   )
@@ -258,8 +256,14 @@ export function App() {
 
   // 当云账号作用域变化时，加载对应作用域的本机指纹与 PIN 绑定
   useEffect(() => {
-    setBiometricBinding(loadBiometricBinding(currentBiometricScope))
+    let active = true
+    void loadBiometricStatus(currentBiometricScope).then((info) => {
+      if (active) setBiometricBinding(info)
+    })
     setPinBinding(loadPinBinding(currentPinScope))
+    return () => {
+      active = false
+    }
   }, [currentBiometricScope, currentPinScope])
 
   // 计算密文短指纹
@@ -468,7 +472,11 @@ export function App() {
         onStage,
       )
       setBiometricBinding(record)
-      showToast('已开启极速指纹 / 面容一键解锁（硬件缓存派生密钥，下次秒开）')
+      showToast(
+        record.engine === 'android-keystore'
+          ? '已开启安卓原生安全芯片指纹解锁（0.1 秒离线秒弹）'
+          : '已开启极速指纹 / 面容一键解锁（硬件缓存派生密钥，下次秒开）',
+      )
     } catch (err) {
       const message = err instanceof Error ? err.message : '开启指纹 / 面容解锁失败'
       showToast(message, 'info')

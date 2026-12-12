@@ -246,7 +246,7 @@ export function LockScreen({
   }
 
   return (
-    <div className="min-h-screen bg-[#09090B] bg-geek-grid flex flex-col items-center justify-center px-4 py-10">
+    <div className="min-h-screen bg-[#09090B] bg-geek-grid flex flex-col items-center justify-center px-4 py-10 safe-pt safe-pb">
       <div className="w-full max-w-md">
         {/* 顶部极客品牌标识 */}
         <div className="flex flex-col items-center text-center mb-6">

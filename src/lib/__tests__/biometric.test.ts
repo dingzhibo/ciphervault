@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  deserializeBiometricSecret,
   getBiometricScope,
+  isNativeAndroidBiometricRuntime,
   isValidBiometricBinding,
+  serializeBiometricSecret,
   unwrapBiometricSecretWithPrfKey,
   unwrapMasterPasswordWithPrfKey,
   wrapBiometricSecretWithPrfKey,
@@ -108,5 +111,24 @@ describe('WebAuthn PRF biometric master password wrapping', () => {
     const legacyUnwrapped = await unwrapBiometricSecretWithPrfKey(legacyWrapped, prfKey)
     expect(legacyUnwrapped.masterPassword).toBe('Legacy#Pass1')
     expect(legacyUnwrapped.cachedSession).toBeUndefined()
+  })
+
+  it('serializes and deserializes native keystore payloads and detects non-native runtime in node', () => {
+    expect(isNativeAndroidBiometricRuntime()).toBe(false)
+
+    const raw = serializeBiometricSecret({
+      masterPassword: 'Native#Android2026',
+      cachedSession: {
+        salt: 'c2FsdDEyMzQ1Njc4OTAxMg==',
+        iterations: 600_000,
+        rawKeyBase64: 'cmF3a2V5MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY=',
+      },
+    })
+    const parsed = deserializeBiometricSecret(raw)
+    expect(parsed.masterPassword).toBe('Native#Android2026')
+    expect(parsed.cachedSession?.iterations).toBe(600_000)
+
+    expect(deserializeBiometricSecret('PlainLegacySecret').masterPassword).toBe('PlainLegacySecret')
+    expect(() => serializeBiometricSecret({ masterPassword: '' })).toThrow('主密码不能为空')
   })
 })

@@ -31,6 +31,15 @@
   background-size: 100% 100%, 36px 36px, 36px 36px;
 }
 
+/* 手机全面屏 / 挖孔屏安全区适配 */
+.safe-pt {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-pb {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 /* 自定义暗黑滚动条 */
 ::-webkit-scrollbar {
   width: 6px;

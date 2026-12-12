@@ -1,3 +1,4 @@
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import {
   base64ToBytes,
   bytesToBase64,
@@ -15,6 +16,27 @@ const CHALLENGE_BYTES = 32
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
+export interface NativeBiometricPluginInterface {
+  isAvailable(): Promise<{ available: boolean; statusCode?: number }>
+  hasSecret(options: { scope: string }): Promise<{ exists: boolean; createdAt?: string }>
+  saveSecret(options: {
+    scope: string
+    secret: string
+    title?: string
+    subtitle?: string
+  }): Promise<{ createdAt: string }>
+  getSecret(options: {
+    scope: string
+    title?: string
+    subtitle?: string
+  }): Promise<{ secret: string }>
+  deleteSecret(options: { scope: string }): Promise<void>
+}
+
+const NativeBiometric = registerPlugin<NativeBiometricPluginInterface>('NativeBiometric')
+
+export type BiometricEngine = 'android-keystore' | 'webauthn-prf'
+
 export interface WrappedMasterSecret {
   hkdfSalt: string
   iv: string
@@ -28,6 +50,12 @@ export interface BiometricBindingRecord extends WrappedMasterSecret {
   rpId: string
   createdAt: string
   fastUnlockReady?: boolean
+}
+
+export interface BiometricStatusInfo {
+  engine: BiometricEngine
+  createdAt: string
+  fastUnlockReady: boolean
 }
 
 export interface BiometricUnlockedSecret {
@@ -57,6 +85,18 @@ interface PrfExtensionClientOutput {
     results?: {
       first?: ArrayBuffer
     }
+  }
+}
+
+export function isNativeAndroidBiometricRuntime(): boolean {
+  try {
+    return (
+      Capacitor.isNativePlatform() &&
+      Capacitor.getPlatform() === 'android' &&
+      Capacitor.isPluginAvailable('NativeBiometric')
+    )
+  } catch {
+    return false
   }
 }
 
@@ -106,6 +146,30 @@ export function loadBiometricBinding(scope: string): BiometricBindingRecord | nu
   }
 }
 
+export async function loadBiometricStatus(scope: string): Promise<BiometricStatusInfo | null> {
+  if (isNativeAndroidBiometricRuntime()) {
+    try {
+      const res = await NativeBiometric.hasSecret({ scope })
+      if (!res.exists) return null
+      return {
+        engine: 'android-keystore',
+        createdAt: res.createdAt || new Date().toISOString(),
+        fastUnlockReady: true,
+      }
+    } catch {
+      return null
+    }
+  }
+
+  const webRecord = loadBiometricBinding(scope)
+  if (!webRecord) return null
+  return {
+    engine: 'webauthn-prf',
+    createdAt: webRecord.createdAt,
+    fastUnlockReady: Boolean(webRecord.fastUnlockReady),
+  }
+}
+
 export function saveBiometricBinding(scope: string, record: BiometricBindingRecord): void {
   if (!isValidBiometricBinding(record)) {
     throw new Error('生物识别绑定数据结构不合法')
@@ -118,6 +182,62 @@ export function clearBiometricBinding(scope: string): void {
     localStorage.removeItem(getStorageKey(scope))
   } catch {
     // ignore storage access errors
+  }
+  if (isNativeAndroidBiometricRuntime()) {
+    void NativeBiometric.deleteSecret({ scope }).catch(() => {})
+  }
+}
+
+function isValidDerivedSession(raw: unknown): raw is DerivedVaultKeySession {
+  if (!raw || typeof raw !== 'object') return false
+  const obj = raw as Record<string, unknown>
+  return (
+    typeof obj.salt === 'string' &&
+    obj.salt.length > 0 &&
+    typeof obj.iterations === 'number' &&
+    Number.isInteger(obj.iterations) &&
+    obj.iterations >= 10_000 &&
+    typeof obj.rawKeyBase64 === 'string' &&
+    obj.rawKeyBase64.length > 0
+  )
+}
+
+export function serializeBiometricSecret(secret: BiometricUnlockedSecret): string {
+  if (!secret.masterPassword) {
+    throw new Error('主密码不能为空')
+  }
+  const payload: SerializedBiometricSecretV2 = {
+    v: 2,
+    masterPassword: secret.masterPassword,
+    cachedSession: secret.cachedSession,
+  }
+  return JSON.stringify(payload)
+}
+
+export function deserializeBiometricSecret(plainText: string): BiometricUnlockedSecret {
+  if (!plainText) {
+    throw new Error('生物识别解密结果为空')
+  }
+  try {
+    const parsed: unknown = JSON.parse(plainText)
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      (parsed as Record<string, unknown>).v === 2 &&
+      typeof (parsed as Record<string, unknown>).masterPassword === 'string'
+    ) {
+      const obj = parsed as SerializedBiometricSecretV2
+      return {
+        masterPassword: obj.masterPassword,
+        cachedSession: isValidDerivedSession(obj.cachedSession) ? obj.cachedSession : undefined,
+      }
+    }
+  } catch {
+    // 非 JSON 说明是旧版纯字符串主密码格式，直接兼容返回
+  }
+
+  return {
+    masterPassword: plainText,
   }
 }
 
@@ -157,20 +277,6 @@ async function deriveWrappingAesKey(
   )
 }
 
-function isValidDerivedSession(raw: unknown): raw is DerivedVaultKeySession {
-  if (!raw || typeof raw !== 'object') return false
-  const obj = raw as Record<string, unknown>
-  return (
-    typeof obj.salt === 'string' &&
-    obj.salt.length > 0 &&
-    typeof obj.iterations === 'number' &&
-    Number.isInteger(obj.iterations) &&
-    obj.iterations >= 10_000 &&
-    typeof obj.rawKeyBase64 === 'string' &&
-    obj.rawKeyBase64.length > 0
-  )
-}
-
 export async function wrapMasterPasswordWithPrfKey(
   masterPassword: string,
   prfKeyBytes: Uint8Array<ArrayBuffer>,
@@ -207,16 +313,7 @@ export async function wrapBiometricSecretWithPrfKey(
   secret: BiometricUnlockedSecret,
   prfKeyBytes: Uint8Array<ArrayBuffer>,
 ): Promise<WrappedMasterSecret> {
-  if (!secret.masterPassword) {
-    throw new Error('主密码不能为空')
-  }
-
-  const payload: SerializedBiometricSecretV2 = {
-    v: 2,
-    masterPassword: secret.masterPassword,
-    cachedSession: secret.cachedSession,
-  }
-  return wrapMasterPasswordWithPrfKey(JSON.stringify(payload), prfKeyBytes)
+  return wrapMasterPasswordWithPrfKey(serializeBiometricSecret(secret), prfKeyBytes)
 }
 
 export async function unwrapBiometricSecretWithPrfKey(
@@ -254,31 +351,19 @@ export async function unwrapBiometricSecretWithPrfKey(
     throw new Error('硬件密钥校验失败，无法解开主密码，请改用主密码手动解锁')
   }
 
-  // 解析新版 V2 结构（含极速派生密钥缓存）；若为旧版纯主密码字符串则自动向下兼容
-  try {
-    const parsed: unknown = JSON.parse(plainText)
-    if (
-      parsed &&
-      typeof parsed === 'object' &&
-      (parsed as Record<string, unknown>).v === 2 &&
-      typeof (parsed as Record<string, unknown>).masterPassword === 'string'
-    ) {
-      const obj = parsed as SerializedBiometricSecretV2
-      return {
-        masterPassword: obj.masterPassword,
-        cachedSession: isValidDerivedSession(obj.cachedSession) ? obj.cachedSession : undefined,
-      }
-    }
-  } catch {
-    // 非 JSON 说明是旧版纯字符串主密码格式，直接兼容返回
-  }
-
-  return {
-    masterPassword: plainText,
-  }
+  return deserializeBiometricSecret(plainText)
 }
 
 export async function isPlatformBiometricAvailable(): Promise<boolean> {
+  if (isNativeAndroidBiometricRuntime()) {
+    try {
+      const res = await NativeBiometric.isAvailable()
+      return Boolean(res.available)
+    } catch {
+      return false
+    }
+  }
+
   if (typeof window === 'undefined' || !isWebCryptoSupported()) {
     return false
   }
@@ -369,9 +454,26 @@ export async function registerBiometricUnlock(
   masterPassword: string,
   cachedSession?: DerivedVaultKeySession,
   onStage?: (stage: string) => void,
-): Promise<BiometricBindingRecord> {
+): Promise<BiometricStatusInfo> {
   if (!masterPassword) {
     throw new Error('请先解锁保险箱再绑定指纹 / 面容解锁')
+  }
+
+  // Android 原生 APK 路径：直接调用 AndroidKeyStore + BiometricPrompt（0.1 秒纯离线硬件加密）
+  if (isNativeAndroidBiometricRuntime()) {
+    onStage?.('请按指纹 / 面容完成安全芯片硬件绑定...')
+    const serialized = serializeBiometricSecret({ masterPassword, cachedSession })
+    const res = await NativeBiometric.saveSecret({
+      scope,
+      secret: serialized,
+      title: '开启原生指纹一键解锁',
+      subtitle: '通过手机安全芯片离线加密封装保险箱密钥',
+    })
+    return {
+      engine: 'android-keystore',
+      createdAt: res.createdAt || new Date().toISOString(),
+      fastUnlockReady: Boolean(cachedSession),
+    }
   }
 
   const available = await isPlatformBiometricAvailable()
@@ -446,18 +548,23 @@ export async function registerBiometricUnlock(
       { masterPassword, cachedSession },
       prfKeyBytes,
     )
+    const createdAt = new Date().toISOString()
     const record: BiometricBindingRecord = {
       version: 1,
       credentialId: bytesToBase64(rawIdBytes),
       prfSalt: bytesToBase64(prfSalt),
       rpId,
-      createdAt: new Date().toISOString(),
+      createdAt,
       fastUnlockReady: Boolean(cachedSession),
       ...wrapped,
     }
 
     saveBiometricBinding(scope, record)
-    return record
+    return {
+      engine: 'webauthn-prf',
+      createdAt,
+      fastUnlockReady: Boolean(cachedSession),
+    }
   } catch (err) {
     throw formatWebAuthnError(err, '指纹 / 面容绑定')
   }
@@ -466,12 +573,26 @@ export async function registerBiometricUnlock(
 export async function unlockSecretWithBiometric(
   scope: string,
 ): Promise<{ secret: BiometricUnlockedSecret; biometricMs: number }> {
+  const startedAt = performance.now()
+
+  // Android 原生 APK 路径：0.1 秒秒弹原生 BiometricPrompt 并经安全芯片解密
+  if (isNativeAndroidBiometricRuntime()) {
+    const res = await NativeBiometric.getSecret({
+      scope,
+      title: '指纹解锁 CipherVault',
+      subtitle: '验证手机指纹 / 面容以极速进入保险箱',
+    })
+    return {
+      secret: deserializeBiometricSecret(res.secret),
+      biometricMs: Math.max(1, Math.round(performance.now() - startedAt)),
+    }
+  }
+
   const record = loadBiometricBinding(scope)
   if (!record) {
     throw new Error('本设备尚未绑定指纹 / 面容解锁，请先用主密码进入并在设置中开启')
   }
 
-  const startedAt = performance.now()
   try {
     const credentialId = base64ToBytes(record.credentialId)
     const prfSalt = base64ToBytes(record.prfSalt)
