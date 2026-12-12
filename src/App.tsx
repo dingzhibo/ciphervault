@@ -68,8 +68,6 @@ import { LockScreen } from './components/LockScreen'
 import { VaultDashboard } from './components/VaultDashboard'
 import { EntryModal, type EntryFormInput } from './components/EntryModal'
 import { ImportCsvModal } from './components/ImportCsvModal'
-import { PasswordGeneratorModal } from './components/PasswordGeneratorModal'
-import { SettingsModal } from './components/SettingsModal'
 import { CloudAuthModal } from './components/CloudAuthModal'
 
 interface ToastMessage {
@@ -108,8 +106,6 @@ export function App() {
   const [entryModalOpen, setEntryModalOpen] = useState(false)
   const [importCsvOpen, setImportCsvOpen] = useState(false)
   const [editingEntry, setEditingEntry] = useState<VaultEntry | null>(null)
-  const [generatorOpen, setGeneratorOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [cloudAuthOpen, setCloudAuthOpen] = useState(false)
   const [biometricAvailable, setBiometricAvailable] = useState(false)
   const [biometricBinding, setBiometricBinding] = useState<BiometricStatusInfo | null>(null)
@@ -142,8 +138,6 @@ export function App() {
       setEntryModalOpen(false)
       setImportCsvOpen(false)
       setEditingEntry(null)
-      setGeneratorOpen(false)
-      setSettingsOpen(false)
       setRemainingLockSeconds(null)
       if (clipboardTimerRef.current !== null) {
         window.clearTimeout(clipboardTimerRef.current)
@@ -1139,7 +1133,8 @@ export function App() {
           syncErrorMessage={syncErrorMessage}
           conflictRemoteRevision={conflictRecord?.revision ?? null}
           biometricAvailable={biometricAvailable}
-          biometricEnabled={biometricBinding !== null}
+          biometricBinding={biometricBinding}
+          pinBinding={pinBinding}
           onLock={() => lockVault('保险箱已锁定，内存明文已清空')}
           onOpenNewEntry={() => {
             setEditingEntry(null)
@@ -1156,14 +1151,21 @@ export function App() {
           onEmptyTrash={() => void handleEmptyTrash()}
           onTogglePin={(id) => void handleTogglePin(id)}
           onCheckIn={(id) => void handleCheckIn(id)}
-          onOpenGenerator={() => setGeneratorOpen(true)}
-          onOpenSettings={() => setSettingsOpen(true)}
           onOpenCloudAuth={() => setCloudAuthOpen(true)}
+          onCloudSignOut={handleCloudSignOut}
           onEnableBiometric={handleEnableBiometric}
+          onDisableBiometric={handleDisableBiometric}
+          onEnablePin={handleEnablePin}
+          onDisablePin={handleDisablePin}
+          onToggleNativeReminders={handleToggleNativeReminders}
+          onUpdateAutoLock={handleUpdateAutoLock}
           onPullCloudLatest={handlePullCloudLatest}
           onForcePushCloud={handleForcePushCloud}
           onRetrySync={handleRetrySync}
           onExportBackup={handleExportBackup}
+          onImportBackup={handleImportVault}
+          onChangeMasterPassword={handleChangeMasterPassword}
+          onResetVault={handleResetVault}
           onLoadDemoEntries={handleLoadDemoEntries}
           onCopyText={handleCopyText}
         />
@@ -1191,40 +1193,6 @@ export function App() {
         />
       )}
 
-      {generatorOpen && (
-        <PasswordGeneratorModal
-          onClose={() => setGeneratorOpen(false)}
-          onCopyText={handleCopyText}
-        />
-      )}
-
-      {settingsOpen && payload && (
-        <SettingsModal
-          settings={payload.settings}
-          fingerprint={fingerprint}
-          isCloudConfigured={isCloudSyncConfigured}
-          cloudUserEmail={cloudUser?.email ?? null}
-          cloudRevision={cloudRevision}
-          biometricAvailable={biometricAvailable}
-          biometricBinding={biometricBinding}
-          pinBinding={pinBinding}
-          onClose={() => setSettingsOpen(false)}
-          onOpenCloudAuth={() => setCloudAuthOpen(true)}
-          onCloudSignOut={handleCloudSignOut}
-          onPullCloudLatest={handlePullCloudLatest}
-          onEnableBiometric={handleEnableBiometric}
-          onDisableBiometric={handleDisableBiometric}
-          onEnablePin={handleEnablePin}
-          onDisablePin={handleDisablePin}
-          onToggleNativeReminders={handleToggleNativeReminders}
-          onUpdateAutoLock={handleUpdateAutoLock}
-          onExportBackup={handleExportBackup}
-          onImportBackup={handleImportVault}
-          onChangeMasterPassword={handleChangeMasterPassword}
-          onResetVault={handleResetVault}
-        />
-      )}
-
       {cloudAuthOpen && (
         <CloudAuthModal
           onClose={() => setCloudAuthOpen(false)}
@@ -1232,9 +1200,9 @@ export function App() {
         />
       )}
 
-      {/* 全局 Toast 提示 */}
+      {/* 全局 Toast 提示（上移避开原生底部 Tab 栏与 FAB 按钮） */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-[60] max-w-sm rounded-xl bg-zinc-900/95 backdrop-blur border border-zinc-700 shadow-2xl px-4 py-3 text-xs text-zinc-100 flex items-center gap-2.5">
+        <div className="fixed bottom-24 left-4 right-4 sm:left-auto sm:right-5 z-[60] sm:max-w-sm rounded-2xl bg-zinc-900/95 backdrop-blur-md border border-zinc-700/90 shadow-2xl px-4 py-3 text-xs text-zinc-100 flex items-center gap-2.5">
           {toast.tone === 'success' ? (
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           ) : (

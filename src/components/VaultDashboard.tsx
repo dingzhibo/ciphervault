@@ -4,40 +4,42 @@ import {
   BellRing,
   Cloud,
   CloudAlert,
-  CloudOff,
-  Download,
   FileSpreadsheet,
-  Fingerprint,
-  LayoutGrid,
   Link2,
   Lock,
   Plus,
   RefreshCw,
   ScanFace,
   Search,
-  Settings,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
-  Trash2,
   Wand2,
   X,
 } from 'lucide-react'
 import {
   CATEGORIES,
   type CategoryId,
+  type EncryptedVaultEnvelope,
   type VaultEntry,
   type VaultPayload,
 } from '../types/vault'
 import type { CloudSyncStatus } from '../lib/cloudVault'
+import type { BiometricStatusInfo } from '../lib/biometric'
+import type { PinBindingRecord } from '../lib/pinUnlock'
 import {
   getReminderStatus,
   sortEntries,
   summarizeReminders,
 } from '../lib/reminder'
-import { aggregateBindings, splitActiveAndTrash } from '../lib/vaultLifecycle'
+import { splitActiveAndTrash } from '../lib/vaultLifecycle'
 import { EntryCard } from './EntryCard'
+import { EntryDetailSheet } from './EntryDetailSheet'
 import { BindingsView } from './BindingsView'
-import { TrashView } from './TrashView'
+import { GeneratorView } from './GeneratorView'
+import { SettingsView } from './SettingsView'
+
+type AppTab = 'vault' | 'bindings' | 'generator' | 'me'
 
 interface VaultDashboardProps {
   payload: VaultPayload
@@ -50,7 +52,8 @@ interface VaultDashboardProps {
   syncErrorMessage: string | null
   conflictRemoteRevision: number | null
   biometricAvailable: boolean
-  biometricEnabled: boolean
+  biometricBinding: BiometricStatusInfo | null
+  pinBinding: PinBindingRecord | null
   onLock: () => void
   onOpenNewEntry: () => void
   onOpenImportCsv: () => void
@@ -61,14 +64,21 @@ interface VaultDashboardProps {
   onEmptyTrash: () => void
   onTogglePin: (id: string) => void
   onCheckIn: (id: string) => void
-  onOpenGenerator: () => void
-  onOpenSettings: () => void
   onOpenCloudAuth: () => void
+  onCloudSignOut: () => Promise<void>
   onEnableBiometric: (onStage?: (stage: string) => void) => Promise<void>
+  onDisableBiometric: () => void
+  onEnablePin: (pin: string) => Promise<void>
+  onDisablePin: () => void
+  onToggleNativeReminders: (enabled: boolean) => Promise<void>
+  onUpdateAutoLock: (minutes: number) => Promise<void>
   onPullCloudLatest: () => Promise<void>
   onForcePushCloud: () => Promise<void>
   onRetrySync: () => Promise<void>
   onExportBackup: () => Promise<void>
+  onImportBackup: (envelope: EncryptedVaultEnvelope, password: string) => Promise<void>
+  onChangeMasterPassword: (currentPassword: string, nextPassword: string) => Promise<void>
+  onResetVault: () => Promise<void>
   onLoadDemoEntries: () => Promise<void>
   onCopyText: (value: string, label: string, isSecret?: boolean) => void
 }
@@ -77,6 +87,13 @@ function formatCountdown(seconds: number): string {
   const m = Math.floor(seconds / 60)
   const s = seconds % 60
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+const TAB_TITLES: Record<AppTab, string> = {
+  vault: '密码库',
+  bindings: '关联反查',
+  generator: '密码生成',
+  me: '我的',
 }
 
 export function VaultDashboard({
@@ -90,7 +107,8 @@ export function VaultDashboard({
   syncErrorMessage,
   conflictRemoteRevision,
   biometricAvailable,
-  biometricEnabled,
+  biometricBinding,
+  pinBinding,
   onLock,
   onOpenNewEntry,
   onOpenImportCsv,
@@ -101,64 +119,42 @@ export function VaultDashboard({
   onEmptyTrash,
   onTogglePin,
   onCheckIn,
-  onOpenGenerator,
-  onOpenSettings,
   onOpenCloudAuth,
+  onCloudSignOut,
   onEnableBiometric,
+  onDisableBiometric,
+  onEnablePin,
+  onDisablePin,
+  onToggleNativeReminders,
+  onUpdateAutoLock,
   onPullCloudLatest,
   onForcePushCloud,
   onRetrySync,
   onExportBackup,
+  onImportBackup,
+  onChangeMasterPassword,
+  onResetVault,
   onLoadDemoEntries,
   onCopyText,
 }: VaultDashboardProps) {
-  const [activeView, setActiveView] = useState<'cards' | 'bindings' | 'trash'>('cards')
+  const [activeTab, setActiveTab] = useState<AppTab>('vault')
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [activeCategory, setActiveCategory] = useState<'all' | CategoryId>('all')
   const [onlyAttention, setOnlyAttention] = useState(false)
   const [biometricBannerDismissed, setBiometricBannerDismissed] = useState(false)
   const [enablingBiometric, setEnablingBiometric] = useState(false)
-  const [biometricStage, setBiometricStage] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
 
   const { activeEntries, trashEntries } = useMemo(
     () => splitActiveAndTrash(payload.entries),
     [payload.entries],
   )
-  const bindingGroupCount = useMemo(
-    () => aggregateBindings(activeEntries).length,
-    [activeEntries],
+
+  const selectedEntry = useMemo(
+    () => activeEntries.find((e) => e.id === selectedEntryId) ?? null,
+    [activeEntries, selectedEntryId],
   )
-
-  const handleQuickEnableBiometric = async () => {
-    if (enablingBiometric) return
-    setEnablingBiometric(true)
-    setBiometricStage('正在唤醒系统指纹...')
-    try {
-      await onEnableBiometric((stage) => setBiometricStage(stage))
-    } catch {
-      // 错误提示由 App 全局 Toast 展示
-    } finally {
-      setEnablingBiometric(false)
-      setBiometricStage(null)
-    }
-  }
-
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (
-        e.key === '/' &&
-        document.activeElement?.tagName !== 'INPUT' &&
-        document.activeElement?.tagName !== 'TEXTAREA' &&
-        document.activeElement?.tagName !== 'SELECT'
-      ) {
-        e.preventDefault()
-        searchInputRef.current?.focus()
-      }
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [])
 
   const summary = useMemo(() => summarizeReminders(activeEntries), [activeEntries])
 
@@ -190,514 +186,312 @@ export function VaultDashboard({
     return sortEntries(matched)
   }, [activeEntries, searchQuery, activeCategory, onlyAttention])
 
-  const backupHint = useMemo(() => {
-    const last = payload.settings.lastExportedAt
-    if (!last) {
-      return { text: '尚未导出离线备份', needBackup: activeEntries.length > 0 }
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (
+        activeTab === 'vault' &&
+        e.key === '/' &&
+        document.activeElement?.tagName !== 'INPUT' &&
+        document.activeElement?.tagName !== 'TEXTAREA' &&
+        document.activeElement?.tagName !== 'SELECT'
+      ) {
+        e.preventDefault()
+        searchInputRef.current?.focus()
+      }
     }
-    const days = Math.floor((Date.now() - new Date(last).getTime()) / (24 * 60 * 60 * 1000))
-    if (days >= 7) {
-      return { text: `距上次导出已 ${days} 天`, needBackup: true }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [activeTab])
+
+  const handleQuickEnableBiometric = async () => {
+    if (enablingBiometric) return
+    setEnablingBiometric(true)
+    try {
+      await onEnableBiometric()
+    } catch {
+      // 错误提示由 App 全局 Toast 展示
+    } finally {
+      setEnablingBiometric(false)
     }
-    return { text: days === 0 ? '今日已导出加密备份' : `${days} 天前已备份`, needBackup: false }
-  }, [payload.settings.lastExportedAt, activeEntries.length])
+  }
 
   return (
-    <div className="min-h-screen bg-[#09090B] bg-geek-grid flex flex-col">
-      {/* 顶部毛玻璃导航栏 */}
-      <header className="sticky top-0 z-30 border-b border-zinc-800/80 bg-[#09090B]/80 backdrop-blur-xl safe-pt">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5 text-emerald-400" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="font-semibold text-sm sm:text-base tracking-tight text-zinc-100">
-                  CipherVault
-                </span>
-                <span className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-mono text-emerald-400">
-                  <Fingerprint className="w-3 h-3" />
-                  {fingerprint ?? 'READY'}
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-500 hidden sm:block truncate">
-                {cloudUserEmail ? `云端同步 · ${cloudUserEmail}` : '本地零知识加密 · AES-256-GCM 已解锁'}
-              </p>
-            </div>
-          </div>
+    <div className="min-h-screen bg-[#09090B] flex flex-col">
+      {/* 极简原生顶部栏：左侧页标题 + 云同步状态点，右侧仅保留单行锁定按钮 */}
+      <header className="sticky top-0 z-30 border-b border-zinc-800/70 bg-[#09090B]/90 backdrop-blur-xl safe-pt">
+        <div className="max-w-2xl mx-auto px-4 h-13 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h1 className="text-lg font-semibold tracking-tight text-zinc-100 whitespace-nowrap">
+              {TAB_TITLES[activeTab]}
+            </h1>
+            {activeTab === 'vault' && activeEntries.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-zinc-900 border border-zinc-800 text-[11px] font-mono text-zinc-400 shrink-0">
+                {activeEntries.length}
+              </span>
+            )}
 
-          <div className="flex items-center gap-2">
-            {/* 云同步状态胶囊 */}
-            {cloudUserEmail ? (
+            {/* 极简云同步小胶囊（绝不遮挡标题） */}
+            {cloudUserEmail && (
               <button
                 type="button"
                 onClick={() => void onPullCloudLatest()}
                 disabled={cloudSyncStatus === 'syncing'}
-                title="点击从云端检查并拉取最新版本"
-                className={`px-2.5 py-2 rounded-xl border text-xs inline-flex items-center gap-1.5 transition cursor-pointer ${
+                title="点击同步云端最新版本"
+                className={`h-7 px-2 rounded-full border text-[11px] font-mono inline-flex items-center gap-1 shrink-0 transition cursor-pointer ${
                   cloudSyncStatus === 'conflict' || cloudSyncStatus === 'error'
-                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                    ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
                     : cloudSyncStatus === 'syncing'
                       ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
-                      : 'bg-emerald-500/10 hover:bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                      : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-400'
                 }`}
               >
                 {cloudSyncStatus === 'syncing' ? (
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <RefreshCw className="w-3 h-3 animate-spin" />
                 ) : cloudSyncStatus === 'conflict' || cloudSyncStatus === 'error' ? (
-                  <CloudAlert className="w-3.5 h-3.5" />
+                  <CloudAlert className="w-3 h-3" />
                 ) : (
-                  <Cloud className="w-3.5 h-3.5" />
+                  <Cloud className="w-3 h-3" />
                 )}
-                <span className="hidden sm:inline font-mono">
-                  {cloudSyncStatus === 'syncing'
-                    ? '同步中'
-                    : cloudSyncStatus === 'conflict'
-                      ? '版本冲突'
-                      : cloudSyncStatus === 'error'
-                        ? '同步异常'
-                        : `已同步 v${cloudRevision ?? 1}`}
-                </span>
+                <span>v{cloudRevision ?? 1}</span>
               </button>
-            ) : isCloudConfigured ? (
-              <button
-                type="button"
-                onClick={onOpenCloudAuth}
-                className="px-2.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-emerald-300 inline-flex items-center gap-1.5 transition cursor-pointer"
-                title="登录 Supabase 开启跨设备加密同步"
-              >
-                <Cloud className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">连接云同步</span>
-              </button>
-            ) : (
-              <span
-                className="hidden lg:inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-zinc-900/70 border border-zinc-800 text-[11px] font-mono text-zinc-500"
-                title="未配置 Supabase 环境变量，当前运行于本地离线模式"
-              >
-                <CloudOff className="w-3.5 h-3.5" />
-                LOCAL
-              </span>
             )}
-
-            <button
-              type="button"
-              onClick={onOpenGenerator}
-              className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 inline-flex items-center gap-1.5 transition cursor-pointer"
-              title="随机强密码生成器"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="hidden sm:inline">密码生成</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void onExportBackup()}
-              className={`px-3 py-2 rounded-xl border text-xs inline-flex items-center gap-1.5 transition cursor-pointer ${
-                backupHint.needBackup
-                  ? 'bg-amber-500/10 hover:bg-amber-500/20 border-amber-500/35 text-amber-300'
-                  : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-200'
-              }`}
-              title="导出 .vault.json 密文备份"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">导出备份</span>
-            </button>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-zinc-100 transition cursor-pointer"
-              title="安全与云同步设置"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onLock}
-              className="px-3 py-2 rounded-xl bg-zinc-100 hover:bg-white text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition cursor-pointer"
-              title="立即清空内存并锁定保险箱"
-            >
-              <Lock className="w-3.5 h-3.5" />
-              <span>锁定</span>
-              {remainingLockSeconds !== null && (
-                <span className="hidden md:inline font-mono text-[11px] text-zinc-600">
-                  {formatCountdown(remainingLockSeconds)}
-                </span>
-              )}
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
-        {/* 快捷开启指纹 / 面容一键解锁引导条（仅设备支持且未开启时展示，可一键关闭） */}
-        {biometricAvailable && !biometricEnabled && !biometricBannerDismissed && (
-          <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start sm:items-center gap-2.5 text-xs sm:text-sm text-emerald-200">
-              <ScanFace className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
-              <span>
-                检测到当前设备支持<strong className="text-emerald-300">指纹 / 面容一键解锁</strong>
-                （WebAuthn PRF 硬件加密），开启后下次进保险箱无需再手敲主密码。
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={enablingBiometric}
-                onClick={() => void handleQuickEnableBiometric()}
-                className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:bg-zinc-800 text-zinc-950 text-xs font-semibold transition cursor-pointer"
-              >
-                {enablingBiometric ? (biometricStage ?? '等待系统验证...') : '立即开启'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setBiometricBannerDismissed(true)}
-                aria-label="暂不提示"
-                className="p-1.5 rounded-lg text-emerald-300/70 hover:text-emerald-200 hover:bg-emerald-500/15 transition cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* 多端乐观锁冲突解决条 */}
-        {cloudSyncStatus === 'conflict' && (
-          <div className="rounded-2xl bg-amber-500/12 border border-amber-500/40 px-4 py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 text-xs sm:text-sm text-amber-200">
-              <CloudAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-medium text-amber-300">
-                  检测到多端同步冲突（本机基于 v{cloudRevision ?? '?'}，云端最新为 v
-                  {conflictRemoteRevision ?? '?'}）
-                </p>
-                <p className="text-xs text-amber-200/80 mt-0.5">
-                  另一台设备已更新过云端数据，系统已自动阻止静默覆盖。请选择处理方式：
-                </p>
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => void onPullCloudLatest()}
-                className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold transition cursor-pointer"
-              >
-                拉取云端最新版（推荐）
-              </button>
-              <button
-                type="button"
-                onClick={() => void onForcePushCloud()}
-                className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-medium transition cursor-pointer"
-              >
-                用当前本机覆盖云端
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* 云端同步异常重试条 */}
-        {cloudSyncStatus === 'error' && (
-          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 text-xs text-rose-200">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              <span>
-                本次改动已保存在当前设备内存中，但写入云端失败：{syncErrorMessage ?? '网络或数据库暂不可用'}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => void onRetrySync()}
-              className="shrink-0 px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-medium text-rose-200 transition cursor-pointer"
-            >
-              立即重试同步
-            </button>
-          </div>
-        )}
-
-        {/* 概览仪表盘卡片 */}
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800/90 p-4">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-500">
-              VAULT ENTRIES
-            </span>
-            <p className="text-2xl font-semibold font-mono text-zinc-100 mt-1">{summary.total}</p>
-            <p className="text-xs text-zinc-500 mt-1">已加密保存的账号</p>
           </div>
 
           <button
             type="button"
-            onClick={() => setOnlyAttention((prev) => !prev)}
-            className={`text-left rounded-2xl border p-4 transition cursor-pointer ${
-              summary.overdueCount > 0
-                ? 'bg-rose-500/8 border-rose-500/35 hover:border-rose-400/60'
-                : summary.soonCount > 0
-                  ? 'bg-amber-500/8 border-amber-500/35 hover:border-amber-400/60'
-                  : 'bg-zinc-900/70 border-zinc-800/90 hover:border-zinc-700'
-            }`}
+            onClick={onLock}
+            className="h-8 px-3 rounded-full bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition cursor-pointer"
+            title="立即清空内存并锁定保险箱"
           >
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
-                LOGIN REMINDERS
+            <Lock className="w-3.5 h-3.5 text-emerald-400" />
+            <span>锁定</span>
+            {remainingLockSeconds !== null && (
+              <span className="hidden sm:inline font-mono text-[11px] text-zinc-500">
+                {formatCountdown(remainingLockSeconds)}
               </span>
-              <BellRing
-                className={`w-4 h-4 ${
-                  summary.overdueCount > 0
-                    ? 'text-rose-400'
-                    : summary.soonCount > 0
-                      ? 'text-amber-400'
-                      : 'text-emerald-400'
-                }`}
-              />
-            </div>
-            <p className="text-2xl font-semibold font-mono text-zinc-100 mt-1">
-              {summary.attentionCount}
-            </p>
-            <p className="text-xs text-zinc-400 mt-1">
-              {summary.overdueCount > 0
-                ? `${summary.overdueCount} 个已超期 · 点击筛选`
-                : summary.soonCount > 0
-                  ? `${summary.soonCount} 个临近打卡周期`
-                  : '全部处于活跃状态'}
-            </p>
+            )}
           </button>
+        </div>
+      </header>
 
-          <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800/90 p-4">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-500">
-              SYNC MODE
-            </span>
-            <p className="text-base sm:text-lg font-semibold font-mono text-emerald-400 mt-1.5">
-              {cloudUserEmail ? `CLOUD v${cloudRevision ?? 1}` : 'LOCAL ONLY'}
-            </p>
-            <p className="text-xs text-zinc-500 mt-1.5">
-              {cloudUserEmail ? 'Supabase 密文自动同步' : 'AES-256-GCM 本地零知识'}
-            </p>
-          </div>
-
-          <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800/90 p-4">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-500">
-              BACKUP HEALTH
-            </span>
-            <p
-              className={`text-sm sm:text-base font-medium mt-2 ${
-                backupHint.needBackup ? 'text-amber-300' : 'text-emerald-300'
-              }`}
-            >
-              {backupHint.text}
-            </p>
-            <p className="text-xs text-zinc-500 mt-1">建议定期导出离线密文双保险</p>
-          </div>
-        </section>
-
-        {/* 防回收/防遗忘置顶预警条 */}
-        {summary.overdueCount > 0 && (
-          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/30 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start sm:items-center gap-2.5 text-xs sm:text-sm text-rose-200">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5 sm:mt-0" />
+      {/* 主内容区：底部留足 96px 空间避开 Tab 栏与悬浮按钮 */}
+      <main className="flex-1 max-w-2xl w-full mx-auto px-4 pt-3.5 pb-28 space-y-3.5">
+        {/* 同步冲突提示（仅冲突时出现） */}
+        {cloudSyncStatus === 'conflict' && (
+          <div className="rounded-2xl bg-amber-500/12 border border-amber-500/40 px-3.5 py-3 space-y-2.5">
+            <div className="flex items-start gap-2 text-xs text-amber-200">
+              <CloudAlert className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <span>
-                有 <strong className="font-mono text-rose-300">{summary.overdueCount}</strong>{' '}
-                个账号已超过设定的防遗忘周期未登录，建议抽空登录一次并点击「已登录打卡」以防忘密或账号被回收。
+                多端版本冲突（本机 v{cloudRevision ?? '?'}，云端 v{conflictRemoteRevision ?? '?'}），请选择处理：
               </span>
             </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void onPullCloudLatest()}
+                className="flex-1 py-1.5 rounded-xl bg-emerald-500 text-zinc-950 text-xs font-semibold cursor-pointer"
+              >
+                拉取云端新版
+              </button>
+              <button
+                type="button"
+                onClick={() => void onForcePushCloud()}
+                className="flex-1 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs cursor-pointer"
+              >
+                保留本机覆盖
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 同步错误提示（仅失败时出现） */}
+        {cloudSyncStatus === 'error' && (
+          <div className="rounded-2xl bg-rose-500/10 border border-rose-500/35 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-rose-200">
+            <span className="truncate">
+              云端写入失败：{syncErrorMessage ?? '网络异常'}
+            </span>
             <button
               type="button"
-              onClick={() => setOnlyAttention((prev) => !prev)}
-              className="shrink-0 px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-medium text-rose-200 transition cursor-pointer"
+              onClick={() => void onRetrySync()}
+              className="shrink-0 px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-200 font-medium cursor-pointer"
             >
-              {onlyAttention ? '显示全部账号' : '只看需打卡账号'}
+              重试
             </button>
           </div>
         )}
 
-        {/* 视图切换标签：账号卡片 / 绑定反查 / 30 天回收站 */}
-        <section className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center rounded-xl bg-zinc-900/90 border border-zinc-800 p-1 gap-1">
-            <button
-              type="button"
-              onClick={() => setActiveView('cards')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
-                activeView === 'cards'
-                  ? 'bg-zinc-800 text-zinc-100 shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              账号卡片
-              <span className="font-mono text-[11px] text-zinc-500">{activeEntries.length}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('bindings')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
-                activeView === 'bindings'
-                  ? 'bg-zinc-800 text-emerald-300 shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Link2 className="w-3.5 h-3.5" />
-              绑定反查
-              {bindingGroupCount > 0 && (
-                <span className="font-mono text-[11px] text-emerald-400/80">
-                  {bindingGroupCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveView('trash')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
-                activeView === 'trash'
-                  ? 'bg-zinc-800 text-amber-300 shadow-sm'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              回收站
-              {trashEntries.length > 0 && (
-                <span className="font-mono text-[11px] text-amber-400">
-                  {trashEntries.length}
-                </span>
-              )}
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenImportCsv}
-              className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 transition cursor-pointer"
-              title="批量导入 Chrome / Edge / Bitwarden 导出的 CSV 密码"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-              导入 CSV
-            </button>
-            <button
-              type="button"
-              onClick={onOpenNewEntry}
-              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-[0_0_24px_rgba(16,185,129,0.2)] transition cursor-pointer shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              新增账号
-            </button>
-          </div>
-        </section>
-
-        {activeView === 'bindings' ? (
-          <BindingsView
-            activeEntries={activeEntries}
-            onEditEntry={onEditEntry}
-            onCopyText={onCopyText}
-            onSwitchToCards={() => setActiveView('cards')}
-          />
-        ) : activeView === 'trash' ? (
-          <TrashView
-            trashEntries={trashEntries}
-            onRestoreEntry={onRestoreEntry}
-            onPermanentDeleteEntry={onPermanentDeleteEntry}
-            onEmptyTrash={onEmptyTrash}
-          />
-        ) : (
+        {/* Tab 1：密码库（打开即搜、即看、一键复制） */}
+        {activeTab === 'vault' && (
           <>
-            {/* 搜索 + 分类筛选工具栏 */}
-            <section className="space-y-3">
-              <div className="relative">
-                <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  ref={searchInputRef}
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索平台名、账号、辅助邮箱、绑定手机尾号或备注...（按 / 快捷聚焦）"
-                  className="w-full rounded-xl bg-zinc-900/90 border border-zinc-800 focus:border-emerald-500/70 focus:ring-2 focus:ring-emerald-500/15 pl-10 pr-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none transition"
-                />
+            {/* 紧凑指纹开启提示（仅支持且未开启时展示 1 行，可关） */}
+            {biometricAvailable && !biometricBinding && !biometricBannerDismissed && (
+              <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs text-emerald-200 min-w-0">
+                  <ScanFace className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="truncate">支持指纹 / 面容一键秒开</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={enablingBiometric}
+                    onClick={() => void handleQuickEnableBiometric()}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500 text-zinc-950 text-xs font-semibold cursor-pointer"
+                  >
+                    {enablingBiometric ? '验证中' : '开启'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBiometricBannerDismissed(true)}
+                    aria-label="关闭提示"
+                    className="p-1 text-emerald-300/70 hover:text-emerald-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
+            )}
 
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {/* 紧凑超期提醒条（仅存在超期账号时出现） */}
+            {summary.overdueCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setOnlyAttention((prev) => !prev)}
+                className="w-full rounded-2xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-rose-200 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 truncate">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                  <span className="truncate">
+                    {summary.overdueCount} 个账号超期未打卡，点击快速筛选
+                  </span>
+                </span>
+                <span className="shrink-0 font-medium text-rose-300">
+                  {onlyAttention ? '显示全部' : '查看'}
+                </span>
+              </button>
+            )}
+
+            {/* 圆角搜索框 */}
+            <div className="relative">
+              <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="搜索平台、账号、手机或邮箱..."
+                className="w-full rounded-2xl bg-zinc-900/90 border border-zinc-800/90 focus:border-emerald-500/70 pl-10 pr-9 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none transition"
+              />
+              {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => setActiveCategory('all')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 border ${
-                    activeCategory === 'all'
-                      ? 'bg-zinc-100 text-zinc-950 border-zinc-100'
-                      : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                  }`}
+                  onClick={() => setSearchQuery('')}
+                  aria-label="清空搜索"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-zinc-500 hover:text-zinc-200 cursor-pointer"
                 >
-                  全部 ({activeEntries.length})
+                  <X className="w-4 h-4" />
                 </button>
-                {CATEGORIES.map((cat) => {
-                  const count = activeEntries.filter((e) => e.category === cat.id).length
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setActiveCategory(cat.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 border inline-flex items-center gap-1.5 ${
-                        activeCategory === cat.id
-                          ? 'bg-zinc-800 text-zinc-100 border-zinc-600'
-                          : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-                      }`}
-                    >
-                      <span className={`w-1.5 h-1.5 rounded-full ${cat.dotClass}`} />
-                      {cat.label}
-                      {count > 0 && <span className="font-mono text-zinc-500">{count}</span>}
-                    </button>
-                  )
-                })}
+              )}
+            </div>
 
+            {/* 单行横向分类胶囊（隐藏滚动条） */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveCategory('all')
+                  setOnlyAttention(false)
+                }}
+                className={`px-3 py-1.5 rounded-full text-xs font-medium transition cursor-pointer shrink-0 border ${
+                  activeCategory === 'all' && !onlyAttention
+                    ? 'bg-zinc-100 text-zinc-950 border-zinc-100'
+                    : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                }`}
+              >
+                全部
+              </button>
+
+              {summary.attentionCount > 0 && (
                 <button
                   type="button"
                   onClick={() => setOnlyAttention((prev) => !prev)}
-                  className={`ml-auto px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 border ${
+                  className={`px-3 py-1.5 rounded-full text-xs font-medium transition cursor-pointer shrink-0 border inline-flex items-center gap-1 ${
                     onlyAttention
-                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                      : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/45'
+                      : 'bg-zinc-900/70 text-amber-400/90 border-zinc-800'
                   }`}
                 >
-                  仅看需登录提醒
+                  <BellRing className="w-3 h-3" />
+                  需打卡 {summary.attentionCount}
                 </button>
-              </div>
-            </section>
+              )}
 
-            {/* 账号卡片列表 / 空态 */}
+              {CATEGORIES.map((cat) => {
+                const count = activeEntries.filter((e) => e.category === cat.id).length
+                const active = activeCategory === cat.id && !onlyAttention
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => {
+                      setOnlyAttention(false)
+                      setActiveCategory(cat.id)
+                    }}
+                    className={`px-3 py-1.5 rounded-full text-xs font-medium transition cursor-pointer shrink-0 border inline-flex items-center gap-1.5 ${
+                      active
+                        ? 'bg-zinc-800 text-zinc-100 border-zinc-600'
+                        : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${cat.dotClass}`} />
+                    {cat.label}
+                    {count > 0 && <span className="font-mono text-[11px] opacity-60">{count}</span>}
+                  </button>
+                )
+              })}
+            </div>
+
+            {/* 紧凑账号列表 / 空态 */}
             {activeEntries.length === 0 ? (
-              <section className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 px-6 py-14 text-center space-y-4">
+              <section className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 px-5 py-12 text-center space-y-4 mt-2">
                 <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center mx-auto">
                   <ShieldCheck className="w-6 h-6 text-emerald-400" />
                 </div>
-                <div className="max-w-md mx-auto space-y-1.5">
-                  <h2 className="text-base font-semibold text-zinc-100">你的加密保险箱已就绪</h2>
-                  <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
-                    把容易忘的 Google、QQ、GitHub 账号和 2FA 密钥录进来，或者直接导入 Chrome / Bitwarden 导出的 CSV 密码文件。
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold text-zinc-100">保险箱还是空的</h2>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    录入第一个账号密码或 2FA 密钥，也可以一键导入 Chrome / Bitwarden CSV。
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5 pt-1">
                   <button
                     type="button"
                     onClick={onOpenNewEntry}
-                    className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
+                    className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
-                    录入第一个真实账号
+                    新增账号
                   </button>
                   <button
                     type="button"
                     onClick={onOpenImportCsv}
-                    className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-medium text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
+                    className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-                    批量导入 Chrome CSV
+                    导入 CSV
                   </button>
                   <button
                     type="button"
                     onClick={() => void onLoadDemoEntries()}
-                    className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-medium text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
+                    className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Wand2 className="w-4 h-4 text-emerald-400" />
-                    填入示例体验数据
+                    <Wand2 className="w-3.5 h-3.5 text-emerald-400" />
+                    示例数据
                   </button>
                 </div>
               </section>
             ) : filteredEntries.length === 0 ? (
-              <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 px-6 py-12 text-center space-y-2">
-                <p className="text-sm text-zinc-300">没有匹配当前筛选条件的账号</p>
+              <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 px-5 py-10 text-center space-y-2">
+                <p className="text-sm text-zinc-400">没有匹配的账号</p>
                 <button
                   type="button"
                   onClick={() => {
@@ -707,19 +501,16 @@ export function VaultDashboard({
                   }}
                   className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
                 >
-                  重置搜索与筛选条件
+                  重置筛选
                 </button>
               </section>
             ) : (
-              <section className="grid grid-cols-1 md:grid-cols-2 gap-4 pb-10">
+              <section className="rounded-2xl bg-zinc-900/75 border border-zinc-800/90 divide-y divide-zinc-800/60 overflow-hidden">
                 {filteredEntries.map((entry) => (
                   <EntryCard
                     key={entry.id}
                     entry={entry}
-                    onEdit={onEditEntry}
-                    onDelete={onDeleteEntry}
-                    onTogglePin={onTogglePin}
-                    onCheckIn={onCheckIn}
+                    onSelect={(item) => setSelectedEntryId(item.id)}
                     onCopyText={onCopyText}
                   />
                 ))}
@@ -727,7 +518,111 @@ export function VaultDashboard({
             )}
           </>
         )}
+
+        {/* Tab 2：绑定反查 */}
+        {activeTab === 'bindings' && (
+          <BindingsView
+            activeEntries={activeEntries}
+            onEditEntry={(entry) => setSelectedEntryId(entry.id)}
+            onCopyText={onCopyText}
+            onSwitchToCards={() => setActiveTab('vault')}
+          />
+        )}
+
+        {/* Tab 3：强密码生成器 */}
+        {activeTab === 'generator' && <GeneratorView onCopyText={onCopyText} />}
+
+        {/* Tab 4：我的（原生分组设置页） */}
+        {activeTab === 'me' && (
+          <SettingsView
+            settings={payload.settings}
+            fingerprint={fingerprint}
+            trashEntries={trashEntries}
+            isCloudConfigured={isCloudConfigured}
+            cloudUserEmail={cloudUserEmail}
+            cloudRevision={cloudRevision}
+            biometricAvailable={biometricAvailable}
+            biometricBinding={biometricBinding}
+            pinBinding={pinBinding}
+            onOpenCloudAuth={onOpenCloudAuth}
+            onCloudSignOut={onCloudSignOut}
+            onPullCloudLatest={onPullCloudLatest}
+            onOpenImportCsv={onOpenImportCsv}
+            onRestoreEntry={onRestoreEntry}
+            onPermanentDeleteEntry={onPermanentDeleteEntry}
+            onEmptyTrash={onEmptyTrash}
+            onEnableBiometric={onEnableBiometric}
+            onDisableBiometric={onDisableBiometric}
+            onEnablePin={onEnablePin}
+            onDisablePin={onDisablePin}
+            onToggleNativeReminders={onToggleNativeReminders}
+            onUpdateAutoLock={onUpdateAutoLock}
+            onExportBackup={onExportBackup}
+            onImportBackup={onImportBackup}
+            onChangeMasterPassword={onChangeMasterPassword}
+            onResetVault={onResetVault}
+          />
+        )}
       </main>
+
+      {/* 右下角原生悬浮新增按钮（FAB，仅密码库非空时展示） */}
+      {activeTab === 'vault' && activeEntries.length > 0 && (
+        <button
+          type="button"
+          onClick={onOpenNewEntry}
+          aria-label="新增账号"
+          title="新增账号"
+          className="fixed bottom-24 right-5 z-30 w-14 h-14 rounded-2xl bg-emerald-500 hover:bg-emerald-400 active:scale-95 text-zinc-950 shadow-[0_8px_28px_rgba(16,185,129,0.4)] flex items-center justify-center transition cursor-pointer"
+        >
+          <Plus className="w-6 h-6 stroke-[2.5]" />
+        </button>
+      )}
+
+      {/* 原生底部 4 Tab 导航栏 */}
+      <nav
+        aria-label="主导航"
+        className="fixed bottom-0 inset-x-0 z-30 border-t border-zinc-800/80 bg-[#09090B]/92 backdrop-blur-xl safe-pb"
+      >
+        <div className="max-w-2xl mx-auto grid grid-cols-4 h-16">
+          {(
+            [
+              { id: 'vault' as const, label: '密码库', icon: ShieldCheck },
+              { id: 'bindings' as const, label: '关联', icon: Link2 },
+              { id: 'generator' as const, label: '生成器', icon: Sparkles },
+              { id: 'me' as const, label: '我的', icon: SlidersHorizontal },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon
+            const active = activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                  active ? 'text-emerald-400' : 'text-zinc-500 hover:text-zinc-300'
+                }`}
+              >
+                <Icon className={`w-5 h-5 ${active ? 'stroke-[2.2]' : 'stroke-[1.8]'}`} />
+                <span className="text-[11px] font-medium leading-none">{tab.label}</span>
+              </button>
+            )
+          })}
+        </div>
+      </nav>
+
+      {/* 账号详情底部抽屉 */}
+      {selectedEntry && (
+        <EntryDetailSheet
+          entry={selectedEntry}
+          onClose={() => setSelectedEntryId(null)}
+          onEdit={onEditEntry}
+          onDelete={onDeleteEntry}
+          onTogglePin={onTogglePin}
+          onCheckIn={onCheckIn}
+          onCopyText={onCopyText}
+        />
+      )}
     </div>
   )
 }

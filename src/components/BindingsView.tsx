@@ -83,7 +83,7 @@ export function BindingsView({
           onClick={onSwitchToCards}
           className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition cursor-pointer"
         >
-          去账号卡片添加绑定标签
+          去密码库添加绑定标签
         </button>
       </section>
     )

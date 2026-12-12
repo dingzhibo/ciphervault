@@ -1,7 +1,9 @@
 package io.github.dingzhibo.ciphervault;
 
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
+import android.view.Window;
 import androidx.activity.EdgeToEdge;
 import androidx.activity.SystemBarStyle;
 import androidx.core.view.WindowCompat;
@@ -17,17 +19,45 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(NativeReminderPlugin.class);
         super.onCreate(savedInstanceState);
 
-        // 强制深色沉浸状态栏与导航栏，并显式指定亮白色系统文字/图标（兼容国产安卓 ROM）
+        // 强制深色沉浸状态栏与导航栏，避免国产 ROM 日间模式覆盖成黑色状态栏文字
         EdgeToEdge.enable(
             this,
             SystemBarStyle.dark(Color.TRANSPARENT),
             SystemBarStyle.dark(Color.TRANSPARENT)
         );
+        enforceDarkSystemBars();
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        enforceDarkSystemBars();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            enforceDarkSystemBars();
+        }
+    }
+
+    private void enforceDarkSystemBars() {
+        Window window = getWindow();
+        if (window == null) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
         WindowInsetsControllerCompat insetsController = WindowCompat.getInsetsController(
-            getWindow(),
-            getWindow().getDecorView()
+            window,
+            window.getDecorView()
         );
-        insetsController.setAppearanceLightStatusBars(false);
-        insetsController.setAppearanceLightNavigationBars(false);
+        if (insetsController != null) {
+            insetsController.setAppearanceLightStatusBars(false);
+            insetsController.setAppearanceLightNavigationBars(false);
+        }
     }
 }
