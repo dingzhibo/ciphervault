@@ -7,7 +7,7 @@ import tailwindcss from '@tailwindcss/vite'
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf-8')) as {
   version?: string
 }
-const appVersion = pkg.version || '1.5.1'
+const appVersion = pkg.version || '1.5.2'
 const buildCommit = (process.env.GITHUB_SHA || process.env.VITE_BUILD_COMMIT || 'dev').slice(0, 7)
 const releaseNotes = (process.env.VITE_RELEASE_NOTES || '').trim()
 
@@ -20,14 +20,14 @@ function emitVersionManifestPlugin(): Plugin {
     name: 'emit-version-manifest',
     apply: 'build',
     closeBundle() {
+      const tagName = `v${appVersion.replace(/^v/i, '')}`
       const manifest = {
         version: appVersion,
         commit: buildCommit,
         builtAt: new Date().toISOString(),
         releaseNotes,
-        apkDownloadUrl:
-          'https://github.com/dingzhibo/ciphervault/releases/download/android-latest/CipherVault-android.apk',
-        releasePageUrl: 'https://github.com/dingzhibo/ciphervault/releases/tag/android-latest',
+        apkDownloadUrl: `https://github.com/dingzhibo/ciphervault/releases/download/${tagName}/CipherVault-android.apk`,
+        releasePageUrl: `https://github.com/dingzhibo/ciphervault/releases/tag/${tagName}`,
       }
       writeFileSync(
         resolve(process.cwd(), 'dist/version.json'),

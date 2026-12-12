@@ -97,20 +97,24 @@ jobs:
           path: CipherVault-android.apk
           retention-days: 30
 
-      - name: Publish direct-download APK to GitHub Release (android-latest)
+      - name: Publish versioned APK to GitHub Release (vX.Y.Z)
         env:
           GH_TOKEN: ${{ github.token }}
           APP_VER: ${{ steps.meta.outputs.version }}
           SIGN_MODE: ${{ steps.apk.outputs.sign_mode }}
         run: |
+          TAG_NAME="v${APP_VER}"
           SHORT_SHA="${GITHUB_SHA::7}"
           COMMIT_MSG=$(git log -1 --pretty=%B)
-          NOTES=$(printf '版本：`v%s` · Commit：`%s`\n签名模式：%s\n\n### 本次更新内容\n%s\n' "$APP_VER" "$SHORT_SHA" "$SIGN_MODE" "$COMMIT_MSG")
-          if gh release view android-latest >/dev/null 2>&1; then
-            gh release upload android-latest CipherVault-android.apk --clobber
-            gh release edit android-latest --title "CipherVault Android v${APP_VER} (${SHORT_SHA})" --notes "$NOTES"
+          NOTES=$(printf '版本：`%s` · Commit：`%s`\n签名模式：%s\n\n### 本次更新内容\n%s\n' "$TAG_NAME" "$SHORT_SHA" "$SIGN_MODE" "$COMMIT_MSG")
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${TAG_NAME}" -f sha="${GITHUB_SHA}" -F force=true
+            gh release upload "$TAG_NAME" CipherVault-android.apk --clobber
+            gh release edit "$TAG_NAME" --title "CipherVault Android ${TAG_NAME} (${SHORT_SHA})" --notes "$NOTES" --latest
           else
-            gh release create android-latest CipherVault-android.apk \
-              --title "CipherVault Android v${APP_VER} (${SHORT_SHA})" \
-              --notes "$NOTES"
+            gh release create "$TAG_NAME" CipherVault-android.apk \
+              --target "$GITHUB_SHA" \
+              --title "CipherVault Android ${TAG_NAME} (${SHORT_SHA})" \
+              --notes "$NOTES" \
+              --latest
           fi

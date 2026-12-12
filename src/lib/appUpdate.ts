@@ -1,13 +1,12 @@
-export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.5.1'
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.5.2'
 export const BUILD_COMMIT = typeof __BUILD_COMMIT__ !== 'undefined' ? __BUILD_COMMIT__ : 'dev'
 
 export const STATIC_VERSION_MANIFEST_URL = 'https://dingzhibo.github.io/ciphervault/version.json'
-export const RELEASE_PAGE_URL =
-  'https://github.com/dingzhibo/ciphervault/releases/tag/android-latest'
+export const RELEASE_PAGE_URL = 'https://github.com/dingzhibo/ciphervault/releases'
 export const DIRECT_APK_DOWNLOAD_URL =
-  'https://github.com/dingzhibo/ciphervault/releases/download/android-latest/CipherVault-android.apk'
+  'https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-android.apk'
 const GITHUB_RELEASE_API_URL =
-  'https://api.github.com/repos/dingzhibo/ciphervault/releases/tags/android-latest'
+  'https://api.github.com/repos/dingzhibo/ciphervault/releases/latest'
 
 export interface StaticVersionManifest {
   version: string
@@ -127,6 +126,7 @@ async function fetchFromGitHubApiFallback(): Promise<AppUpdateCheckResult> {
   }
 
   const data = (await resp.json()) as {
+    tag_name?: string
     name?: string
     body?: string
     published_at?: string
@@ -140,7 +140,7 @@ async function fetchFromGitHubApiFallback(): Promise<AppUpdateCheckResult> {
 
   const title = data.name || 'CipherVault Android 最新版'
   const body = data.body || ''
-  const versionMatch = /v(\d+\.\d+\.\d+)/i.exec(`${title} ${body}`)
+  const versionMatch = /v(\d+\.\d+\.\d+)/i.exec(`${data.tag_name || ''} ${title} ${body}`)
   const latestVersion = versionMatch ? versionMatch[1] : null
   const commitMatch = /\(([0-9a-f]{7,40})\)|Commit:\s*`?([0-9a-f]{7,40})`?/i.exec(
     `${title}\n${body}`,
