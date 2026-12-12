@@ -4,6 +4,7 @@ import {
   appendPasswordHistory,
   computeNextReminderSchedule,
   getTrashRemainingDays,
+  inferBindingTypeFromValue,
   MAX_PASSWORD_HISTORY,
   purgeExpiredTrash,
   splitActiveAndTrash,
@@ -101,5 +102,14 @@ describe('vault lifecycle: password history, 30-day trash, bindings graph, and r
     const overdueSchedule = computeNextReminderSchedule([upcoming, overdue], now)
     expect(overdueSchedule?.isOverdueNow).toBe(true)
     expect(overdueSchedule?.dueCount).toBe(1)
+  })
+
+  it('infers email and mobile phone binding types automatically while preserving fallback for custom text', () => {
+    expect(inferBindingTypeFromValue('demo@qq.com', 'phone')).toBe('email')
+    expect(inferBindingTypeFromValue('user.name+1@gmail.com', 'other')).toBe('email')
+    expect(inferBindingTypeFromValue('13800138000', 'email')).toBe('phone')
+    expect(inferBindingTypeFromValue('+86 13912345678', 'other')).toBe('phone')
+    expect(inferBindingTypeFromValue('微信主号', 'wechat')).toBe('wechat')
+    expect(inferBindingTypeFromValue('尾号 8821', 'phone')).toBe('phone')
   })
 })

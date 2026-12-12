@@ -131,6 +131,25 @@ export function collectReusableBindings(activeEntries: VaultEntry[]): AccountBin
   }))
 }
 
+/**
+ * 根据用户输入的值自动推断绑定媒介类型（邮箱自动归「辅助邮箱」，11 位手机号自动归「绑定手机」），
+ * 防止在表单里忘记切换类型导致把邮箱误标为手机号。
+ */
+export function inferBindingTypeFromValue(
+  rawValue: string,
+  fallback: BindingType,
+): BindingType {
+  const trimmed = rawValue.trim()
+  if (!trimmed) return fallback
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+    return 'email'
+  }
+  if (/^(\+?86[-\s]?)?1[3-9]\d{9}$/.test(trimmed)) {
+    return 'phone'
+  }
+  return fallback
+}
+
 export interface NextReminderSchedule {
   triggerAtEpochMs: number
   dueCount: number

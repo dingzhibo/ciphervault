@@ -3,6 +3,9 @@ name: Deploy CipherVault to GitHub Pages
 on:
   push:
     branches: ['main']
+  workflow_run:
+    workflows: ['Build Android APK']
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -16,10 +19,13 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -37,10 +43,25 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-          VITE_BUILD_COMMIT: ${{ github.sha }}
+          VITE_BUILD_COMMIT: ${{ github.event.workflow_run.head_sha || github.sha }}
         run: |
           export VITE_RELEASE_NOTES="$(git log -1 --pretty=%B)"
           npm run build
+
+      - name: Guard version.json against unbuilt APK 404 window
+        run: |
+          APP_VER=$(node -p "require('./package.json').version")
+          APK_URL="https://github.com/dingzhibo/ciphervault/releases/download/v${APP_VER}/CipherVault-android.apk"
+          HTTP_CODE=$(curl -sIL -o /dev/null -w "%{http_code}" -m 15 "$APK_URL" || echo "000")
+          if [ "$HTTP_CODE" = "200" ]; then
+            echo "已核验 APK v${APP_VER} 就绪（HTTP 200），正式发布新版 version.json"
+          else
+            echo "APK v${APP_VER} 仍在云端编译（HTTP ${HTTP_CODE}），暂保留线上已有 version.json 避免客户端抢跑 404"
+            if curl -fsSL -m 15 "https://dingzhibo.github.io/ciphervault/version.json" -o dist/version.json.prev; then
+              mv dist/version.json.prev dist/version.json
+              echo "已保留上一版线上 version.json，待 Build Android APK 完成后自动刷新"
+            fi
+          fi
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

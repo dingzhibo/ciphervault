@@ -17,6 +17,7 @@ import {
 } from '../lib/passwordGenerator'
 import { getTodayDateString } from '../lib/reminder'
 import { generateTotpCode, parseTotpInput } from '../lib/totp'
+import { inferBindingTypeFromValue } from '../lib/vaultLifecycle'
 import { QrScannerModal, type ScannedTotpResult } from './QrScannerModal'
 
 export type EntryFormInput = Omit<
@@ -134,6 +135,14 @@ export function EntryModal({
     )
     if (!exists) {
       setBindings((prev) => [...prev, { type, value: trimmed }])
+    }
+  }
+
+  const handleBindingValueChange = (raw: string) => {
+    setNewBindingValue(raw)
+    const inferred = inferBindingTypeFromValue(raw, newBindingType)
+    if (inferred !== newBindingType) {
+      setNewBindingType(inferred)
     }
   }
 
@@ -386,11 +395,14 @@ export function EntryModal({
           </div>
 
           {/* 结构化绑定媒介标签（用于按手机号/邮箱反查账号） */}
-          <div className="space-y-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 p-3.5">
-            <label className="text-xs font-medium text-zinc-300 inline-flex items-center gap-1.5">
-              <Link2 className="w-3.5 h-3.5 text-emerald-400" />
-              结构化绑定标签（换手机号 / 注销邮箱时可一键反查）
-            </label>
+          <div className="space-y-3 rounded-xl bg-zinc-950/60 border border-zinc-800/80 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-zinc-300 inline-flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 text-emerald-400" />
+                关联绑定（手机 / 邮箱 / 第三方）
+              </label>
+              <span className="text-[10px] text-zinc-500">自动识别邮箱与手机</span>
+            </div>
 
             {bindings.length > 0 && (
               <div className="flex flex-wrap gap-1.5">
@@ -417,22 +429,46 @@ export function EntryModal({
               </div>
             )}
 
-            <div className="flex flex-col sm:flex-row gap-2">
-              <select
-                value={newBindingType}
-                onChange={(e) => setNewBindingType(e.target.value as BindingType)}
-                className="sm:w-32 rounded-xl bg-zinc-900 border border-zinc-800 px-2.5 py-2 text-xs text-zinc-100 outline-none shrink-0"
-              >
-                {BINDING_TYPES.map((bt) => (
-                  <option key={bt.id} value={bt.id}>
-                    {bt.label}
-                  </option>
-                ))}
-              </select>
+            {/* 直观可点选的绑定类型胶囊（不再隐藏在下拉框里） */}
+            <div className="flex flex-wrap gap-1.5">
+              {BINDING_TYPES.map((bt) => {
+                const shortLabel =
+                  bt.id === 'phone'
+                    ? '手机'
+                    : bt.id === 'email'
+                      ? '邮箱'
+                      : bt.id === 'wechat'
+                        ? '微信'
+                        : bt.id === 'qq'
+                          ? 'QQ'
+                          : bt.id === 'apple'
+                            ? 'Apple'
+                            : bt.id === 'github'
+                              ? 'GitHub'
+                              : '其他'
+                const active = newBindingType === bt.id
+                return (
+                  <button
+                    key={bt.id}
+                    type="button"
+                    onClick={() => setNewBindingType(bt.id)}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                      active
+                        ? `${bt.badgeClass} ring-1 ring-current/30`
+                        : 'bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {shortLabel}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="flex items-center gap-2">
               <input
                 type="text"
                 value={newBindingValue}
-                onChange={(e) => setNewBindingValue(e.target.value)}
+                onChange={(e) => handleBindingValueChange(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault()
@@ -440,35 +476,45 @@ export function EntryModal({
                   }
                 }}
                 placeholder={BINDING_TYPE_MAP[newBindingType].placeholder}
-                className="flex-1 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 placeholder:font-sans outline-none"
+                className="flex-1 min-w-0 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 placeholder:font-sans outline-none"
               />
               <button
                 type="button"
                 onClick={handleAddBindingClick}
-                className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs text-zinc-100 inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
+                className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-medium text-emerald-300 inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 添加
               </button>
             </div>
 
-            {reusableBindings.length > 0 && (
-              <div className="space-y-1 pt-0.5">
-                <span className="text-[11px] text-zinc-500">点选复用已有绑定媒介：</span>
-                <div className="flex flex-wrap gap-1.5">
-                  {reusableBindings.slice(0, 8).map((rb, idx) => (
-                    <button
-                      key={`${rb.type}-${rb.value}-${idx}`}
-                      type="button"
-                      onClick={() => addBinding(rb.type, rb.value)}
-                      className="px-2 py-0.5 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
-                    >
-                      + {BINDING_TYPE_MAP[rb.type].label}: {rb.value}
-                    </button>
-                  ))}
+            {(() => {
+              const unusedReusable = reusableBindings.filter(
+                (rb) =>
+                  !bindings.some(
+                    (b) =>
+                      b.type === rb.type && b.value.toLowerCase() === rb.value.toLowerCase(),
+                  ),
+              )
+              if (unusedReusable.length === 0) return null
+              return (
+                <div className="space-y-1 pt-0.5">
+                  <span className="text-[11px] text-zinc-500">点选复用已有绑定：</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {unusedReusable.slice(0, 8).map((rb, idx) => (
+                      <button
+                        key={`${rb.type}-${rb.value}-${idx}`}
+                        type="button"
+                        onClick={() => addBinding(rb.type, rb.value)}
+                        className="px-2 py-0.5 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+                      >
+                        + {BINDING_TYPE_MAP[rb.type].label}: {rb.value}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              </div>
-            )}
+              )
+            })()}
           </div>
 
           {/* 防遗忘提醒区 */}
