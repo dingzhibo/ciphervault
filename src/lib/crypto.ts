@@ -1,4 +1,11 @@
-import type { EncryptedVaultEnvelope, VaultEntry, VaultPayload } from '../types/vault'
+import type {
+  AccountBinding,
+  BindingType,
+  EncryptedVaultEnvelope,
+  PasswordHistoryItem,
+  VaultEntry,
+  VaultPayload,
+} from '../types/vault'
 
 export const ENVELOPE_FORMAT = 'ciphervault-v1' as const
 export const DEFAULT_PBKDF2_ITERATIONS = 600_000
@@ -140,9 +147,47 @@ function normalizePayload(raw: unknown): VaultPayload {
       ? rawSettings.autoLockMinutes
       : 5
 
+  const validBindingTypes = new Set<BindingType>([
+    'phone',
+    'email',
+    'wechat',
+    'qq',
+    'apple',
+    'github',
+    'other',
+  ])
+
   const entries: VaultEntry[] = obj.entries.map((item) => {
     const e = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
-    return {
+
+    const rawHistory = Array.isArray(e.passwordHistory) ? e.passwordHistory : undefined
+    const passwordHistory: PasswordHistoryItem[] | undefined = rawHistory
+      ? rawHistory
+          .filter(
+            (h): h is PasswordHistoryItem =>
+              Boolean(h) &&
+              typeof h === 'object' &&
+              typeof (h as Record<string, unknown>).password === 'string' &&
+              typeof (h as Record<string, unknown>).changedAt === 'string',
+          )
+          .slice(0, 10)
+      : undefined
+
+    const rawBindings = Array.isArray(e.bindings) ? e.bindings : undefined
+    const bindings: AccountBinding[] | undefined = rawBindings
+      ? rawBindings
+          .filter(
+            (b): b is AccountBinding =>
+              Boolean(b) &&
+              typeof b === 'object' &&
+              validBindingTypes.has((b as Record<string, unknown>).type as BindingType) &&
+              typeof (b as Record<string, unknown>).value === 'string' &&
+              ((b as Record<string, unknown>).value as string).trim().length > 0,
+          )
+          .map((b) => ({ type: b.type, value: b.value.trim() }))
+      : undefined
+
+    const entry: VaultEntry = {
       id: typeof e.id === 'string' && e.id ? e.id : globalThis.crypto.randomUUID(),
       title: typeof e.title === 'string' ? e.title : '未命名账号',
       url: typeof e.url === 'string' ? e.url : '',
@@ -165,16 +210,36 @@ function normalizePayload(raw: unknown): VaultPayload {
       createdAt: typeof e.createdAt === 'string' ? e.createdAt : new Date().toISOString(),
       updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : new Date().toISOString(),
     }
+
+    if (typeof e.totpSecret === 'string' && e.totpSecret.trim().length > 0) {
+      entry.totpSecret = e.totpSecret.trim()
+    }
+    if (passwordHistory && passwordHistory.length > 0) {
+      entry.passwordHistory = passwordHistory
+    }
+    if (bindings && bindings.length > 0) {
+      entry.bindings = bindings
+    }
+    if (typeof e.deletedAt === 'string' && e.deletedAt.trim().length > 0) {
+      entry.deletedAt = e.deletedAt.trim()
+    }
+
+    return entry
   })
+
+  const settings: VaultPayload['settings'] = {
+    autoLockMinutes,
+    lastExportedAt:
+      typeof rawSettings.lastExportedAt === 'string' ? rawSettings.lastExportedAt : undefined,
+  }
+  if (typeof rawSettings.enableNativeReminders === 'boolean') {
+    settings.enableNativeReminders = rawSettings.enableNativeReminders
+  }
 
   return {
     schemaVersion: 1,
     entries,
-    settings: {
-      autoLockMinutes,
-      lastExportedAt:
-        typeof rawSettings.lastExportedAt === 'string' ? rawSettings.lastExportedAt : undefined,
-    },
+    settings,
   }
 }
 

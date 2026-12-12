@@ -60,6 +60,85 @@ export const CATEGORY_MAP: Record<CategoryId, CategoryMeta> = CATEGORIES.reduce(
   {} as Record<CategoryId, CategoryMeta>,
 )
 
+export type BindingType =
+  | 'phone'
+  | 'email'
+  | 'wechat'
+  | 'qq'
+  | 'apple'
+  | 'github'
+  | 'other'
+
+export interface BindingTypeMeta {
+  id: BindingType
+  label: string
+  placeholder: string
+  badgeClass: string
+}
+
+export const BINDING_TYPES: readonly BindingTypeMeta[] = [
+  {
+    id: 'phone',
+    label: '绑定手机',
+    placeholder: '如：手机尾号 8821',
+    badgeClass: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30',
+  },
+  {
+    id: 'email',
+    label: '辅助邮箱',
+    placeholder: '如：backup@qq.com',
+    badgeClass: 'bg-sky-500/10 text-sky-300 border-sky-500/30',
+  },
+  {
+    id: 'wechat',
+    label: '微信绑定',
+    placeholder: '如：微信主号扫码',
+    badgeClass: 'bg-green-500/10 text-green-300 border-green-500/30',
+  },
+  {
+    id: 'qq',
+    label: 'QQ 绑定',
+    placeholder: '如：QQ 1855xxxx',
+    badgeClass: 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30',
+  },
+  {
+    id: 'apple',
+    label: 'Apple ID',
+    placeholder: '如：Apple 快捷登录',
+    badgeClass: 'bg-zinc-500/15 text-zinc-200 border-zinc-500/30',
+  },
+  {
+    id: 'github',
+    label: 'GitHub 登录',
+    placeholder: '如：GitHub OAuth',
+    badgeClass: 'bg-violet-500/10 text-violet-300 border-violet-500/30',
+  },
+  {
+    id: 'other',
+    label: '其他绑定',
+    placeholder: '如：硬件密钥 / 实名证件',
+    badgeClass: 'bg-amber-500/10 text-amber-300 border-amber-500/30',
+  },
+] as const
+
+export const BINDING_TYPE_MAP: Record<BindingType, BindingTypeMeta> = BINDING_TYPES.reduce(
+  (acc, item) => {
+    acc[item.id] = item
+    return acc
+  },
+  {} as Record<BindingType, BindingTypeMeta>,
+)
+
+export interface AccountBinding {
+  type: BindingType
+  value: string
+}
+
+export interface PasswordHistoryItem {
+  password: string
+  changedAt: string
+}
+
 export const REMIND_OPTIONS = [
   { value: 0, label: '不开启提醒' },
   { value: 30, label: '每 30 天提醒一次' },
@@ -91,11 +170,21 @@ export interface VaultEntry {
   isPinned: boolean
   createdAt: string
   updatedAt: string
+  /** V4 可选扩展：2FA TOTP 密钥或 otpauth://totp/... URI */
+  totpSecret?: string
+  /** V4 可选扩展：最近 5 次历史密码 */
+  passwordHistory?: PasswordHistoryItem[]
+  /** V4 可选扩展：结构化绑定媒介（手机号/邮箱/第三方登录）用于关联反查 */
+  bindings?: AccountBinding[]
+  /** V4 可选扩展：软删除时间戳（进入 30 天回收站） */
+  deletedAt?: string
 }
 
 export interface VaultSettings {
   autoLockMinutes: number
   lastExportedAt?: string
+  /** V4 可选扩展：Android 原生离线防回收本地通知开关（默认开启） */
+  enableNativeReminders?: boolean
 }
 
 export interface VaultPayload {
@@ -121,6 +210,7 @@ export function createEmptyVaultPayload(): VaultPayload {
     entries: [],
     settings: {
       autoLockMinutes: 5,
+      enableNativeReminders: true,
     },
   }
 }
