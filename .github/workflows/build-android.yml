@@ -47,25 +47,47 @@ jobs:
       - name: Run unit tests
         run: npm test
 
+      - name: Extract package version
+        id: meta
+        run: |
+          APP_VER=$(node -p "require('./package.json').version")
+          echo "version=$APP_VER" >> "$GITHUB_OUTPUT"
+          echo "code=$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
       - name: Build web assets with Supabase config
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_BUILD_COMMIT: ${{ github.sha }}
         run: npm run build
 
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Build Android Debug APK
+      - name: Build Android APK (Release signed if keystore configured, else Debug)
+        id: apk
+        env:
+          APP_VERSION_NAME: ${{ steps.meta.outputs.version }}
+          APP_VERSION_CODE: ${{ steps.meta.outputs.code }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           sed -i 's/\r$//' android/gradlew
           chmod +x android/gradlew
-          cd android
-          ./gradlew assembleDebug --no-daemon
-
-      - name: Prepare APK artifact
-        run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk CipherVault-android.apk
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ] && [ -n "$ANDROID_KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/ciphervault-release.jks"
+            export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/ciphervault-release.jks"
+            (cd android && ./gradlew assembleRelease --no-daemon)
+            cp android/app/build/outputs/apk/release/app-release.apk CipherVault-android.apk
+            rm -f "$RUNNER_TEMP/ciphervault-release.jks"
+            echo "sign_mode=Release 固定签名（支持直接覆盖升级）" >> "$GITHUB_OUTPUT"
+          else
+            (cd android && ./gradlew assembleDebug --no-daemon)
+            cp android/app/build/outputs/apk/debug/app-debug.apk CipherVault-android.apk
+            echo "sign_mode=Debug 临时签名（配置 ANDROID_KEYSTORE Secrets 后自动切换固定正式签名）" >> "$GITHUB_OUTPUT"
+          fi
           ls -lh CipherVault-android.apk
 
       - name: Upload APK workflow artifact
@@ -78,14 +100,21 @@ jobs:
       - name: Publish direct-download APK to GitHub Release (android-latest)
         env:
           GH_TOKEN: ${{ github.token }}
+          APP_VER: ${{ steps.meta.outputs.version }}
+          SIGN_MODE: ${{ steps.apk.outputs.sign_mode }}
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
-          NOTES="自动构建的 CipherVault 安卓安装包（Commit: \`${SHORT_SHA}\`）。支持 Supabase 零知识云同步、6 位 PIN 极速解锁，以及安卓底层 AndroidKeyStore 0.1 秒离线硬件指纹秒开。"
+          COMMIT_MSG=$(git log -1 --pretty=%B)
+          NOTES="版本：\`v${APP_VER}\` · Commit：\`${SHORT_SHA}\`
+签名模式：${SIGN_MODE}
+
+### 本次更新内容
+${COMMIT_MSG}"
           if gh release view android-latest >/dev/null 2>&1; then
             gh release upload android-latest CipherVault-android.apk --clobber
-            gh release edit android-latest --title "CipherVault Android 最新版 (${SHORT_SHA})" --notes "$NOTES"
+            gh release edit android-latest --title "CipherVault Android v${APP_VER} (${SHORT_SHA})" --notes "$NOTES"
           else
             gh release create android-latest CipherVault-android.apk \
-              --title "CipherVault Android 最新版 (${SHORT_SHA})" \
+              --title "CipherVault Android v${APP_VER} (${SHORT_SHA})" \
               --notes "$NOTES"
           fi

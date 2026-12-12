@@ -1,9 +1,11 @@
 import { useRef, useState } from 'react'
 import {
   AlertTriangle,
+  Bell,
   Cloud,
   CloudOff,
   Download,
+  ExternalLink,
   FileUp,
   Grid3x3,
   KeyRound,
@@ -11,6 +13,7 @@ import {
   RefreshCw,
   ScanFace,
   ShieldAlert,
+  Smartphone,
   Timer,
   Trash2,
   X,
@@ -25,6 +28,13 @@ import {
   type BiometricStatusInfo,
 } from '../lib/biometric'
 import type { PinBindingRecord } from '../lib/pinUnlock'
+import {
+  APP_VERSION,
+  BUILD_COMMIT,
+  checkForAppUpdate,
+  type AppUpdateCheckResult,
+} from '../lib/appUpdate'
+import { isNativeReminderSupported } from '../lib/localNotify'
 import { parseVaultBackupText } from '../lib/storage'
 import { PinPad } from './PinPad'
 
@@ -45,6 +55,7 @@ interface SettingsModalProps {
   onDisableBiometric: () => void
   onEnablePin: (pin: string) => Promise<void>
   onDisablePin: () => void
+  onToggleNativeReminders: (enabled: boolean) => Promise<void>
   onUpdateAutoLock: (minutes: number) => Promise<void>
   onExportBackup: () => Promise<void>
   onImportBackup: (envelope: EncryptedVaultEnvelope, password: string) => Promise<void>
@@ -69,6 +80,7 @@ export function SettingsModal({
   onDisableBiometric,
   onEnablePin,
   onDisablePin,
+  onToggleNativeReminders,
   onUpdateAutoLock,
   onExportBackup,
   onImportBackup,
@@ -104,6 +116,38 @@ export function SettingsModal({
 
   const [deleteConfirmText, setDeleteConfirmText] = useState('')
   const [resetBusy, setResetBusy] = useState(false)
+
+  const [updateChecking, setUpdateChecking] = useState(false)
+  const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null)
+  const [updateError, setUpdateError] = useState<string | null>(null)
+  const [notifyBusy, setNotifyBusy] = useState(false)
+
+  const nativeNotifySupported = isNativeReminderSupported()
+  const nativeNotifyEnabled = settings.enableNativeReminders !== false
+
+  const handleCheckUpdate = async () => {
+    if (updateChecking) return
+    setUpdateChecking(true)
+    setUpdateError(null)
+    try {
+      const res = await checkForAppUpdate()
+      setUpdateResult(res)
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : '检查更新失败')
+    } finally {
+      setUpdateChecking(false)
+    }
+  }
+
+  const handleToggleNotify = async () => {
+    if (notifyBusy) return
+    setNotifyBusy(true)
+    try {
+      await onToggleNativeReminders(!nativeNotifyEnabled)
+    } finally {
+      setNotifyBusy(false)
+    }
+  }
 
   const handleEnableOrUpgradeBiometric = async () => {
     setBiometricError(null)
@@ -612,27 +656,131 @@ export function SettingsModal({
             </div>
           </section>
 
-          {/* 3. 自动锁屏设置 */}
+          {/* 3. 自动锁屏与离线通知设置 */}
           <section className="space-y-3">
             <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
               <Timer className="w-4 h-4 text-emerald-400" />
-              自动锁屏策略
+              自动锁屏与离线防回收通知
             </h3>
-            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-xs text-zinc-400">
-                超过设定时间无鼠标/键盘操作时，自动清空内存中的明文数据并回到锁屏页。
-              </p>
-              <select
-                value={settings.autoLockMinutes}
-                onChange={(e) => void onUpdateAutoLock(Number(e.target.value))}
-                className="sm:w-52 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs text-zinc-100 outline-none shrink-0"
-              >
-                {AUTO_LOCK_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-zinc-400">
+                  超过设定时间无鼠标/键盘操作时，自动清空内存中的明文数据并回到锁屏页。
+                </p>
+                <select
+                  value={settings.autoLockMinutes}
+                  onChange={(e) => void onUpdateAutoLock(Number(e.target.value))}
+                  className="sm:w-52 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs text-zinc-100 outline-none shrink-0"
+                >
+                  {AUTO_LOCK_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="pt-3 border-t border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5">
+                    <Bell className="w-3.5 h-3.5 text-emerald-400" />
+                    安卓原生离线防回收本地通知
+                  </p>
+                  <p className="text-[11px] text-zinc-500 leading-relaxed">
+                    {nativeNotifySupported
+                      ? '到期日上午 09:30 纯离线提醒登录打卡，通知栏仅显示数量绝不泄露具体平台名。'
+                      : '当前为网页版；安装 Android APK 后可启用系统级离线防回收到期推送。'}
+                  </p>
+                </div>
+                {nativeNotifySupported && (
+                  <button
+                    type="button"
+                    disabled={notifyBusy}
+                    onClick={() => void handleToggleNotify()}
+                    className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold transition cursor-pointer border ${
+                      nativeNotifyEnabled
+                        ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-300'
+                        : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-400'
+                    }`}
+                  >
+                    {notifyBusy ? '配置中...' : nativeNotifyEnabled ? '已开启提醒' : '点击开启提醒'}
+                  </button>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* 3.5 关于与版本检查更新 */}
+          <section className="space-y-3">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-2">
+              <Smartphone className="w-4 h-4 text-emerald-400" />
+              关于 CipherVault 与版本检查更新
+            </h3>
+            <div className="rounded-xl bg-zinc-950/80 border border-zinc-800 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-mono text-zinc-200">
+                    当前版本：v{APP_VERSION} ({BUILD_COMMIT})
+                  </p>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">
+                    从 GitHub Releases 检查最新 Android APK 安装包（固定签名版可直接覆盖升级）
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={updateChecking}
+                  onClick={() => void handleCheckUpdate()}
+                  className="shrink-0 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-zinc-200 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
+                  {updateChecking ? '检查中...' : '检查新版 APK'}
+                </button>
+              </div>
+
+              {updateError && (
+                <p className="text-xs text-rose-400 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  {updateError}
+                </p>
+              )}
+
+              {updateResult && (
+                <div
+                  className={`rounded-xl border p-3 text-xs space-y-2 ${
+                    updateResult.hasUpdate
+                      ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+                      : 'bg-zinc-900/70 border-zinc-800 text-zinc-300'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="font-medium">
+                      {updateResult.hasUpdate
+                        ? `发现新版：${updateResult.latestTitle}`
+                        : `当前已是最新版本（${updateResult.latestTitle}）`}
+                    </span>
+                    {updateResult.apkSizeMb && (
+                      <span className="font-mono text-[11px] text-zinc-400">
+                        {updateResult.apkSizeMb}
+                      </span>
+                    )}
+                  </div>
+                  {updateResult.releaseNotes && (
+                    <p className="text-[11px] text-zinc-400 leading-relaxed whitespace-pre-line">
+                      {updateResult.releaseNotes}
+                    </p>
+                  )}
+                  <a
+                    href={updateResult.apkDownloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {updateResult.hasUpdate ? '下载新版 APK 覆盖安装' : '前往下载 APK 安装包'}
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              )}
             </div>
           </section>
 

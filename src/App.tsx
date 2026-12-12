@@ -54,9 +54,20 @@ import {
   type PinBindingRecord,
 } from './lib/pinUnlock'
 import { getTodayDateString } from './lib/reminder'
+import {
+  appendPasswordHistory,
+  collectReusableBindings,
+  purgeExpiredTrash,
+  splitActiveAndTrash,
+} from './lib/vaultLifecycle'
+import {
+  requestNativeReminderPermission,
+  syncNativeLoginReminders,
+} from './lib/localNotify'
 import { LockScreen } from './components/LockScreen'
 import { VaultDashboard } from './components/VaultDashboard'
 import { EntryModal, type EntryFormInput } from './components/EntryModal'
+import { ImportCsvModal } from './components/ImportCsvModal'
 import { PasswordGeneratorModal } from './components/PasswordGeneratorModal'
 import { SettingsModal } from './components/SettingsModal'
 import { CloudAuthModal } from './components/CloudAuthModal'
@@ -95,6 +106,7 @@ export function App() {
   const currentUserIdRef = useRef<string | null>(null)
 
   const [entryModalOpen, setEntryModalOpen] = useState(false)
+  const [importCsvOpen, setImportCsvOpen] = useState(false)
   const [editingEntry, setEditingEntry] = useState<VaultEntry | null>(null)
   const [generatorOpen, setGeneratorOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -128,6 +140,7 @@ export function App() {
       derivedSessionRef.current = null
       setPayload(null)
       setEntryModalOpen(false)
+      setImportCsvOpen(false)
       setEditingEntry(null)
       setGeneratorOpen(false)
       setSettingsOpen(false)
@@ -265,6 +278,14 @@ export function App() {
       active = false
     }
   }, [currentBiometricScope, currentPinScope])
+
+  // 解锁后或条目变更时，同步 Android 离线防回收定时通知
+  useEffect(() => {
+    if (!payload) return
+    const { activeEntries } = splitActiveAndTrash(payload.entries)
+    const enabled = payload.settings.enableNativeReminders !== false
+    void syncNativeLoginReminders(activeEntries, enabled)
+  }, [payload])
 
   // 计算密文短指纹
   useEffect(() => {
@@ -447,13 +468,23 @@ export function App() {
       throw new Error('未找到加密保险箱数据')
     }
     const { payload: decrypted, session } = await unlockVaultAndGetSession(envelope, masterPassword)
+    const { entries: cleanedEntries, purgedCount } = purgeExpiredTrash(decrypted.entries)
+    const nextPayload: VaultPayload =
+      purgedCount > 0 ? { ...decrypted, entries: cleanedEntries } : decrypted
+
     masterPasswordRef.current = masterPassword
     derivedSessionRef.current = session
-    setPayload(decrypted)
+    setPayload(nextPayload)
+
+    if (purgedCount > 0) {
+      void persistPayload(nextPayload)
+    }
+
+    const activeCount = splitActiveAndTrash(nextPayload.entries).activeEntries.length
     showToast(
       cloudUser
-        ? `已解密云端保险箱 v${cloudRevision ?? 1}（共 ${decrypted.entries.length} 条记录）`
-        : `已解密进入本地保险箱（共 ${decrypted.entries.length} 条记录）`,
+        ? `已解密云端保险箱 v${cloudRevision ?? 1}（共 ${activeCount} 条活跃账号）`
+        : `已解密进入本地保险箱（共 ${activeCount} 条活跃账号）`,
     )
   }
 
@@ -784,6 +815,12 @@ export function App() {
           ? {
               ...item,
               ...data,
+              passwordHistory: appendPasswordHistory(
+                item.passwordHistory,
+                item.password,
+                data.password,
+                nowIso,
+              ),
               updatedAt: nowIso,
             }
           : item,
@@ -805,14 +842,85 @@ export function App() {
     showToast(editingId ? `已加密更新「${data.title}」` : `已加密保存「${data.title}」`)
   }
 
+  const handleBatchImportCsv = async (imported: VaultEntry[]) => {
+    if (!payload || imported.length === 0) return
+    await persistPayload({
+      ...payload,
+      entries: [...imported, ...payload.entries],
+    })
+    showToast(`已成功加密导入 ${imported.length} 条账号！请记得删除本地明文 CSV 文件`)
+  }
+
   const handleDeleteEntry = async (id: string) => {
+    if (!payload) return
+    const nowIso = new Date().toISOString()
+    const target = payload.entries.find((e) => e.id === id)
+    await persistPayload({
+      ...payload,
+      entries: payload.entries.map((item) =>
+        item.id === id ? { ...item, deletedAt: nowIso, updatedAt: nowIso } : item,
+      ),
+    })
+    showToast(`「${target?.title ?? '账号'}」已移入 30 天回收站，随时可恢复`, 'info')
+  }
+
+  const handleRestoreEntry = async (id: string) => {
+    if (!payload) return
+    const nowIso = new Date().toISOString()
+    const target = payload.entries.find((e) => e.id === id)
+    await persistPayload({
+      ...payload,
+      entries: payload.entries.map((item) => {
+        if (item.id !== id) return item
+        const restored = { ...item, updatedAt: nowIso }
+        delete restored.deletedAt
+        return restored
+      }),
+    })
+    showToast(`已从回收站恢复「${target?.title ?? '账号'}」`)
+  }
+
+  const handlePermanentDeleteEntry = async (id: string) => {
     if (!payload) return
     const target = payload.entries.find((e) => e.id === id)
     await persistPayload({
       ...payload,
       entries: payload.entries.filter((e) => e.id !== id),
     })
-    showToast(`已删除「${target?.title ?? '账号'}」`, 'info')
+    showToast(`已永久彻底删除「${target?.title ?? '账号'}」`, 'info')
+  }
+
+  const handleEmptyTrash = async () => {
+    if (!payload) return
+    const { activeEntries, trashEntries } = splitActiveAndTrash(payload.entries)
+    if (trashEntries.length === 0) return
+    await persistPayload({
+      ...payload,
+      entries: activeEntries,
+    })
+    showToast(`已永久清空回收站（共 ${trashEntries.length} 条）`, 'info')
+  }
+
+  const handleToggleNativeReminders = async (enabled: boolean) => {
+    if (!payload) return
+    if (enabled) {
+      const granted = await requestNativeReminderPermission()
+      if (!granted) {
+        showToast('未获得系统通知权限，请在手机系统应用设置中允许 CipherVault 发送通知', 'info')
+        return
+      }
+    }
+    const nextPayload: VaultPayload = {
+      ...payload,
+      settings: {
+        ...payload.settings,
+        enableNativeReminders: enabled,
+      },
+    }
+    await persistPayload(nextPayload)
+    const { activeEntries } = splitActiveAndTrash(nextPayload.entries)
+    await syncNativeLoginReminders(activeEntries, enabled)
+    showToast(enabled ? '已开启安卓离线防回收定时通知' : '已关闭离线防回收通知', 'info')
   }
 
   const handleTogglePin = async (id: string) => {
@@ -921,6 +1029,10 @@ export function App() {
         username: '1024886600',
         password: 'Demo#QQ2026!Safe',
         category: 'social',
+        bindings: [
+          { type: 'phone', value: '尾号 8821' },
+          { type: 'email', value: 'example@gmail.com' },
+        ],
         recoveryInfo: '绑定手机尾号 8821 / 辅助密保邮箱：example@gmail.com',
         notes: '示例条目：故意设为 75 天未登录，可点击下方「已登录打卡」体验防回收提醒消除。',
         lastLoginAt: getDateDaysAgo(75),
@@ -935,9 +1047,14 @@ export function App() {
         url: 'https://accounts.google.com',
         username: 'yourname@gmail.com',
         password: 'G00gle@Vault#9281',
+        totpSecret: 'JBSWY3DPEHPK3PXP',
         category: 'work',
+        bindings: [
+          { type: 'phone', value: '尾号 8821' },
+          { type: 'qq', value: '1024886600' },
+        ],
         recoveryInfo: '开启 2FA 验证器 / 备用邮箱：1024886600@qq.com',
-        notes: '示例条目，体验完可随时点击右下角删除图标移除。',
+        notes: '示例条目含 2FA 动态码与结构化绑定标签，体验完可随时删除。',
         lastLoginAt: getDateDaysAgo(12),
         remindDays: 90,
         isPinned: true,
@@ -1028,11 +1145,15 @@ export function App() {
             setEditingEntry(null)
             setEntryModalOpen(true)
           }}
+          onOpenImportCsv={() => setImportCsvOpen(true)}
           onEditEntry={(entry) => {
             setEditingEntry(entry)
             setEntryModalOpen(true)
           }}
           onDeleteEntry={(id) => void handleDeleteEntry(id)}
+          onRestoreEntry={(id) => void handleRestoreEntry(id)}
+          onPermanentDeleteEntry={(id) => void handlePermanentDeleteEntry(id)}
+          onEmptyTrash={() => void handleEmptyTrash()}
           onTogglePin={(id) => void handleTogglePin(id)}
           onCheckIn={(id) => void handleCheckIn(id)}
           onOpenGenerator={() => setGeneratorOpen(true)}
@@ -1051,11 +1172,22 @@ export function App() {
       {entryModalOpen && (
         <EntryModal
           initialEntry={editingEntry}
+          reusableBindings={
+            payload ? collectReusableBindings(splitActiveAndTrash(payload.entries).activeEntries) : []
+          }
           onClose={() => {
             setEntryModalOpen(false)
             setEditingEntry(null)
           }}
           onSave={handleSaveEntry}
+        />
+      )}
+
+      {importCsvOpen && payload && (
+        <ImportCsvModal
+          existingEntries={splitActiveAndTrash(payload.entries).activeEntries}
+          onClose={() => setImportCsvOpen(false)}
+          onConfirmImport={handleBatchImportCsv}
         />
       )}
 
@@ -1084,6 +1216,7 @@ export function App() {
           onDisableBiometric={handleDisableBiometric}
           onEnablePin={handleEnablePin}
           onDisablePin={handleDisablePin}
+          onToggleNativeReminders={handleToggleNativeReminders}
           onUpdateAutoLock={handleUpdateAutoLock}
           onExportBackup={handleExportBackup}
           onImportBackup={handleImportVault}

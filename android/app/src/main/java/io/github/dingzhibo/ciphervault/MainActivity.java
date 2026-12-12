@@ -10,8 +10,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        // 必须在 super.onCreate 之前注册自定义原生硬件指纹插件
+        // 必须在 super.onCreate 之前注册自定义原生插件
         registerPlugin(NativeBiometricPlugin.class);
+        registerPlugin(NativeReminderPlugin.class);
         super.onCreate(savedInstanceState);
         // 强制深色沉浸状态栏与导航栏（保证顶部时间/电量图标为清晰白色）
         EdgeToEdge.enable(
