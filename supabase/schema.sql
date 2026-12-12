@@ -56,9 +56,26 @@ CREATE POLICY "user_vaults_delete_own"
 REVOKE ALL ON TABLE public.user_vaults FROM anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.user_vaults TO authenticated;
 
+-- 4. 只读心跳函数（供 GitHub Actions 每 3 天轻量探活，避免 Supabase 免费版连续 7 天无访问自动休眠）
+--    仅返回数据库当前时间，不访问任何业务表或用户密文数据
+CREATE OR REPLACE FUNCTION public.keepalive_ping()
+RETURNS timestamptz
+LANGUAGE sql
+STABLE
+SET search_path = ''
+AS $$
+  SELECT pg_catalog.now();
+$$;
+
+COMMENT ON FUNCTION public.keepalive_ping() IS '只读数据库保活心跳函数，仅返回当前时间戳，不接触任何用户数据';
+
+REVOKE ALL ON FUNCTION public.keepalive_ping() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.keepalive_ping() TO anon, authenticated;
+
 -- ============================================================================
 -- 回滚脚本（仅在需要彻底下线云同步表时手动执行，注意会清空云端密文）
 -- ============================================================================
+-- DROP FUNCTION IF EXISTS public.keepalive_ping();
 -- DROP POLICY IF EXISTS "user_vaults_delete_own" ON public.user_vaults;
 -- DROP POLICY IF EXISTS "user_vaults_update_own" ON public.user_vaults;
 -- DROP POLICY IF EXISTS "user_vaults_insert_own" ON public.user_vaults;

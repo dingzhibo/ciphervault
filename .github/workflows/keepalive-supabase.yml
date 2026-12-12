@@ -1,0 +1,52 @@
+name: Keep Supabase Alive
+
+on:
+  schedule:
+    # 每 3 天 UTC 03:17（北京时间 11:17）触发一次轻量只读心跳，避免免费版连续 7 天无访问自动休眠
+    - cron: '17 3 */3 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: 'keepalive-supabase'
+  cancel-in-progress: false
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase PostgreSQL via keepalive_ping RPC
+        env:
+          SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::缺少 VITE_SUPABASE_URL 或 VITE_SUPABASE_ANON_KEY Secret，请先在仓库 Settings -> Secrets 中配置。"
+            exit 1
+          fi
+
+          BASE_URL="${SUPABASE_URL%/}"
+          RESP_FILE=$(mktemp)
+          HTTP_CODE=$(curl -sS -o "$RESP_FILE" -w "%{http_code}" -m 20 \
+            -X POST "${BASE_URL}/rest/v1/rpc/keepalive_ping" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+            -H "Content-Type: application/json" \
+            -d '{}')
+
+          BODY=$(cat "$RESP_FILE")
+          rm -f "$RESP_FILE"
+
+          if [ "$HTTP_CODE" = "200" ]; then
+            echo "Supabase 心跳探活成功（HTTP 200），数据库时间：${BODY}"
+            exit 0
+          fi
+
+          if [ "$HTTP_CODE" = "404" ]; then
+            echo "::error::探活返回 HTTP 404：请先在 Supabase 控制台 SQL Editor 执行 supabase/schema.sql 中的 public.keepalive_ping() 建函数脚本。"
+          else
+            echo "::error::Supabase 探活失败（HTTP ${HTTP_CODE}）：${BODY}"
+          fi
+          exit 1

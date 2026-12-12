@@ -63,7 +63,7 @@ npm run build  # 生产构建输出至 dist/
    - `VITE_SUPABASE_ANON_KEY`：你的 Supabase anon public key
 3. 进入 **Settings → Pages**，将 **Source** 改为 **GitHub Actions**，等待 1 分钟自动构建上线，即可获得永久免费 HTTPS 网址，手机与电脑同时登录即可全端加密同步！
 
-> **Supabase 免费版温馨提示**：如果连续 7 天没有任何数据库读写，免费项目会自动暂停休眠（数据安全保留，去后台点一下 Restore 即可恢复）。建议同时偶尔使用右上角 **「导出备份」** 保留一份离线 `.vault.json` 双保险。
+> **Supabase 免费版温馨提示**：如果连续 7 天没有任何数据库读写，免费项目会自动暂停休眠（数据安全保留，去后台点一下 Restore 即可恢复）。仓库已内置 [`.github/workflows/keepalive-supabase.yml`](./.github/workflows/keepalive-supabase.yml) 每 3 天调用一次只读 `public.keepalive_ping()` 心跳函数自动保活（需先在 Supabase SQL Editor 执行最新 [`supabase/schema.sql`](./supabase/schema.sql)）；同时仍建议偶尔使用右上角 **「导出备份」** 保留一份离线 `.vault.json` 双保险。
 
 ---
 
