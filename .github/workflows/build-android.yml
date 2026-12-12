@@ -105,11 +105,7 @@ jobs:
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
           COMMIT_MSG=$(git log -1 --pretty=%B)
-          NOTES="版本：\`v${APP_VER}\` · Commit：\`${SHORT_SHA}\`
-签名模式：${SIGN_MODE}
-
-### 本次更新内容
-${COMMIT_MSG}"
+          NOTES=$(printf '版本：`v%s` · Commit：`%s`\n签名模式：%s\n\n### 本次更新内容\n%s\n' "$APP_VER" "$SHORT_SHA" "$SIGN_MODE" "$COMMIT_MSG")
           if gh release view android-latest >/dev/null 2>&1; then
             gh release upload android-latest CipherVault-android.apk --clobber
             gh release edit android-latest --title "CipherVault Android v${APP_VER} (${SHORT_SHA})" --notes "$NOTES"
