@@ -33,6 +33,7 @@ import {
   summarizeReminders,
 } from '../lib/reminder'
 import { splitActiveAndTrash } from '../lib/vaultLifecycle'
+import { checkForAppUpdate, type AppUpdateCheckResult } from '../lib/appUpdate'
 import { EntryCard } from './EntryCard'
 import { EntryDetailSheet } from './EntryDetailSheet'
 import { BindingsView } from './BindingsView'
@@ -144,7 +145,21 @@ export function VaultDashboard({
   const [onlyAttention, setOnlyAttention] = useState(false)
   const [biometricBannerDismissed, setBiometricBannerDismissed] = useState(false)
   const [enablingBiometric, setEnablingBiometric] = useState(false)
+  const [availableUpdate, setAvailableUpdate] = useState<AppUpdateCheckResult | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+
+  // 解锁后静默检测一次新版本（走无限制静态 version.json，失败静默忽略不打扰）
+  useEffect(() => {
+    let active = true
+    void checkForAppUpdate()
+      .then((res) => {
+        if (active) setAvailableUpdate(res)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
 
   const { activeEntries, trashEntries } = useMemo(
     () => splitActiveAndTrash(payload.entries),
@@ -538,6 +553,8 @@ export function VaultDashboard({
             settings={payload.settings}
             fingerprint={fingerprint}
             trashEntries={trashEntries}
+            availableUpdate={availableUpdate}
+            onUpdateResultChange={setAvailableUpdate}
             isCloudConfigured={isCloudConfigured}
             cloudUserEmail={cloudUserEmail}
             cloudRevision={cloudRevision}
@@ -594,6 +611,7 @@ export function VaultDashboard({
           ).map((tab) => {
             const Icon = tab.icon
             const active = activeTab === tab.id
+            const showDot = tab.id === 'me' && Boolean(availableUpdate?.hasUpdate)
             return (
               <button
                 key={tab.id}
@@ -603,7 +621,15 @@ export function VaultDashboard({
                   active ? 'text-emerald-400' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
-                <Icon className={`w-5 h-5 ${active ? 'stroke-[2.2]' : 'stroke-[1.8]'}`} />
+                <span className="relative">
+                  <Icon className={`w-5 h-5 ${active ? 'stroke-[2.2]' : 'stroke-[1.8]'}`} />
+                  {showDot && (
+                    <span
+                      aria-label="发现新版本"
+                      className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-[#09090B]"
+                    />
+                  )}
+                </span>
                 <span className="text-[11px] font-medium leading-none">{tab.label}</span>
               </button>
             )

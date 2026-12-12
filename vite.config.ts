@@ -7,7 +7,7 @@ import tailwindcss from '@tailwindcss/vite'
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf-8')) as {
   version?: string
 }
-const appVersion = pkg.version || '1.6.1'
+const appVersion = pkg.version || '1.7.0'
 const buildCommit = (process.env.GITHUB_SHA || process.env.VITE_BUILD_COMMIT || 'dev').slice(0, 7)
 const releaseNotes = (process.env.VITE_RELEASE_NOTES || '').trim()
 

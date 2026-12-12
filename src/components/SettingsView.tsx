@@ -34,9 +34,16 @@ import type { PinBindingRecord } from '../lib/pinUnlock'
 import {
   APP_VERSION,
   BUILD_COMMIT,
+  cancelAppUpdateDownload,
   checkForAppUpdate,
+  downloadAndInstallUpdate,
+  formatBytes,
+  installDownloadedApk,
+  isNativeAppUpdaterAvailable,
+  openInstallPermissionSettings,
   RELEASE_PAGE_URL,
   type AppUpdateCheckResult,
+  type NativeUpdateDownloadProgress,
 } from '../lib/appUpdate'
 import { isNativeReminderSupported } from '../lib/localNotify'
 import { parseVaultBackupText } from '../lib/storage'
@@ -57,6 +64,8 @@ export interface SettingsViewProps {
   settings: VaultSettings
   fingerprint: string | null
   trashEntries: VaultEntry[]
+  availableUpdate: AppUpdateCheckResult | null
+  onUpdateResultChange?: (result: AppUpdateCheckResult) => void
   isCloudConfigured: boolean
   cloudUserEmail: string | null
   cloudRevision: number | null
@@ -86,6 +95,8 @@ export function SettingsView({
   settings,
   fingerprint,
   trashEntries,
+  availableUpdate,
+  onUpdateResultChange,
   isCloudConfigured,
   cloudUserEmail,
   cloudRevision,
@@ -142,13 +153,20 @@ export function SettingsView({
   const [resetBusy, setResetBusy] = useState(false)
 
   const [updateChecking, setUpdateChecking] = useState(false)
-  const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null)
+  const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(availableUpdate)
   const [updateError, setUpdateError] = useState<string | null>(null)
+  const [downloadingApk, setDownloadingApk] = useState(false)
+  const [downloadProgress, setDownloadProgress] = useState<NativeUpdateDownloadProgress | null>(null)
+  const [downloadedFileName, setDownloadedFileName] = useState<string | null>(null)
+  const [installState, setInstallState] = useState<'idle' | 'permission_required' | 'installing'>('idle')
+  const [installError, setInstallError] = useState<string | null>(null)
   const [notifyBusy, setNotifyBusy] = useState(false)
   const [syncing, setSyncing] = useState(false)
 
   const nativeNotifySupported = isNativeReminderSupported()
   const nativeNotifyEnabled = settings.enableNativeReminders !== false
+  const nativeUpdaterSupported = isNativeAppUpdaterAvailable()
+  const effectiveUpdate = updateResult ?? availableUpdate
 
   const unlockSummary = (() => {
     const parts: string[] = []
@@ -316,12 +334,56 @@ export function SettingsView({
     if (updateChecking) return
     setUpdateChecking(true)
     setUpdateError(null)
+    setInstallError(null)
     try {
-      setUpdateResult(await checkForAppUpdate())
+      const res = await checkForAppUpdate()
+      setUpdateResult(res)
+      onUpdateResultChange?.(res)
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : '检查更新失败')
     } finally {
       setUpdateChecking(false)
+    }
+  }
+
+  const handleStartInAppUpdate = async (target: AppUpdateCheckResult) => {
+    if (downloadingApk) return
+    setInstallError(null)
+    setInstallState('idle')
+    setDownloadingApk(true)
+    setDownloadProgress({ status: 'connecting', downloadedBytes: 0, totalBytes: -1, percent: 0 })
+    try {
+      const res = await downloadAndInstallUpdate(
+        target.apkDownloadUrl,
+        target.latestVersion ?? APP_VERSION,
+        (prog) => setDownloadProgress(prog),
+      )
+      setDownloadedFileName(res.fileName)
+      setInstallState(res.status)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '下载更新包失败'
+      if (!msg.includes('已取消')) {
+        setInstallError(msg)
+      }
+    } finally {
+      setDownloadingApk(false)
+    }
+  }
+
+  const handleCancelInAppUpdate = async () => {
+    await cancelAppUpdateDownload()
+    setDownloadingApk(false)
+    setDownloadProgress(null)
+  }
+
+  const handleTriggerCachedInstall = async () => {
+    if (!downloadedFileName) return
+    setInstallError(null)
+    try {
+      const res = await installDownloadedApk(downloadedFileName)
+      setInstallState(res.status)
+    } catch (err) {
+      setInstallError(err instanceof Error ? err.message : '调起安装失败，请重新下载')
     }
   }
 
@@ -757,33 +819,138 @@ export function SettingsView({
               </p>
             )}
 
-            {updateResult && (
+            {effectiveUpdate && (
               <div
-                className={`rounded-xl border p-3 text-xs space-y-2 ${
-                  updateResult.hasUpdate
+                className={`rounded-xl border p-3.5 text-xs space-y-3 ${
+                  effectiveUpdate.hasUpdate
                     ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
                     : 'bg-zinc-950/70 border-zinc-800 text-zinc-300'
                 }`}
               >
                 <p className="font-medium">
-                  {updateResult.hasUpdate
-                    ? `发现新版：${updateResult.latestTitle}`
-                    : `已是最新版本（${updateResult.latestTitle}）`}
+                  {effectiveUpdate.hasUpdate
+                    ? `发现新版：${effectiveUpdate.latestTitle}`
+                    : `已是最新版本（${effectiveUpdate.latestTitle}）`}
                 </p>
-                {updateResult.releaseNotes && (
+                {effectiveUpdate.releaseNotes && (
                   <p className="text-[11px] text-zinc-400 whitespace-pre-line leading-relaxed">
-                    {updateResult.releaseNotes}
+                    {effectiveUpdate.releaseNotes}
                   </p>
                 )}
-                <a
-                  href={updateResult.apkDownloadUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 text-zinc-950 font-semibold text-xs"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  {updateResult.hasUpdate ? '下载新版覆盖安装' : '下载安装包'}
-                </a>
+
+                {nativeUpdaterSupported ? (
+                  <div className="space-y-2.5 pt-0.5">
+                    {downloadingApk ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[11px] font-mono text-zinc-300">
+                          <span>
+                            {downloadProgress?.status === 'connecting'
+                              ? '正在连接服务器...'
+                              : downloadProgress && downloadProgress.percent >= 0
+                                ? `后台下载中 ${downloadProgress.percent}%`
+                                : '后台下载中...'}
+                          </span>
+                          <span>
+                            {downloadProgress && downloadProgress.downloadedBytes > 0
+                              ? downloadProgress.totalBytes > 0
+                                ? `${formatBytes(downloadProgress.downloadedBytes)} / ${formatBytes(downloadProgress.totalBytes)}`
+                                : formatBytes(downloadProgress.downloadedBytes)
+                              : ''}
+                          </span>
+                        </div>
+                        <div className="h-2 w-full rounded-full bg-zinc-800 overflow-hidden">
+                          <div
+                            className="h-full bg-emerald-500 transition-all duration-150"
+                            style={{
+                              width: `${
+                                downloadProgress && downloadProgress.percent >= 0
+                                  ? Math.max(4, downloadProgress.percent)
+                                  : 25
+                              }%`,
+                            }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleCancelInAppUpdate()}
+                          className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs cursor-pointer"
+                        >
+                          取消下载
+                        </button>
+                      </div>
+                    ) : installState === 'permission_required' ? (
+                      <div className="rounded-xl bg-amber-500/10 border border-amber-500/35 p-3 space-y-2.5 text-amber-200">
+                        <p className="text-[11px] leading-relaxed">
+                          安装包已下载完成！首次在 App 内更新需打开一次系统「允许安装未知应用」开关。
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void openInstallPermissionSettings()}
+                            className="px-3 py-1.5 rounded-lg bg-amber-400 text-zinc-950 font-semibold text-xs cursor-pointer"
+                          >
+                            前往开启权限
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleTriggerCachedInstall()}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-500 text-zinc-950 font-semibold text-xs cursor-pointer"
+                          >
+                            已开启，立即安装
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleStartInAppUpdate(effectiveUpdate)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          {effectiveUpdate.hasUpdate ? '应用内下载并安装' : '重新下载并安装'}
+                        </button>
+
+                        {installState === 'installing' && downloadedFileName && (
+                          <button
+                            type="button"
+                            onClick={() => void handleTriggerCachedInstall()}
+                            className="px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-zinc-200 text-xs cursor-pointer"
+                          >
+                            重新调起安装
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {installError && (
+                      <p className="text-[11px] text-rose-400 flex items-start gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{installError}</span>
+                      </p>
+                    )}
+
+                    <a
+                      href={effectiveUpdate.apkDownloadUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-300"
+                    >
+                      备用：使用浏览器手动下载
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                ) : (
+                  <a
+                    href={effectiveUpdate.apkDownloadUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 text-zinc-950 font-semibold text-xs"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    {effectiveUpdate.hasUpdate ? '下载新版覆盖安装' : '下载安装包'}
+                  </a>
+                )}
               </div>
             )}
           </div>
@@ -944,7 +1111,12 @@ export function SettingsView({
           <MenuRow
             icon={<Smartphone className="w-4 h-4 text-zinc-300" />}
             label="关于与检查更新"
-            summary={`v${APP_VERSION}`}
+            summary={
+              effectiveUpdate?.hasUpdate
+                ? `发现 v${effectiveUpdate.latestVersion ?? '新版'}`
+                : `v${APP_VERSION}`
+            }
+            summaryHighlight={Boolean(effectiveUpdate?.hasUpdate)}
             onClick={() => setSection('about')}
           />
           <MenuRow

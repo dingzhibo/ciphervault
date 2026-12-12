@@ -3,6 +3,8 @@ import {
   compareSemver,
   DIRECT_APK_DOWNLOAD_URL,
   evaluateUpdateFromManifest,
+  formatBytes,
+  isNativeAppUpdaterAvailable,
   RELEASE_PAGE_URL,
 } from '../appUpdate'
 
@@ -65,5 +67,13 @@ describe('rate-limit-free static version manifest updater', () => {
     const fallbackUrls = evaluateUpdateFromManifest({ version: '1.5.2' }, '1.5.1', '5d30438')
     expect(fallbackUrls.apkDownloadUrl).toBe(DIRECT_APK_DOWNLOAD_URL)
     expect(fallbackUrls.releasePageUrl).toBe(RELEASE_PAGE_URL)
+  })
+
+  it('formats download byte sizes and safely detects non-Android runtime', () => {
+    expect(formatBytes(0)).toBe('0 B')
+    expect(formatBytes(512)).toBe('512 B')
+    expect(formatBytes(12 * 1024)).toBe('12 KB')
+    expect(formatBytes(3.8 * 1024 * 1024)).toBe('3.8 MB')
+    expect(isNativeAppUpdaterAvailable()).toBe(false)
   })
 })

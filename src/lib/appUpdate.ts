@@ -1,4 +1,6 @@
-export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.6.1'
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.7.0'
 export const BUILD_COMMIT = typeof __BUILD_COMMIT__ !== 'undefined' ? __BUILD_COMMIT__ : 'dev'
 
 export const STATIC_VERSION_MANIFEST_URL = 'https://dingzhibo.github.io/ciphervault/version.json'
@@ -169,6 +171,98 @@ async function fetchFromGitHubApiFallback(): Promise<AppUpdateCheckResult> {
     apkSizeMb,
     source: 'github-api',
   }
+}
+
+export interface NativeUpdateDownloadProgress {
+  status: 'connecting' | 'downloading' | 'downloaded'
+  downloadedBytes: number
+  totalBytes: number
+  percent: number
+}
+
+export interface NativeUpdateInstallResult {
+  status: 'installing' | 'permission_required'
+  fileName: string
+  sizeBytes: number
+}
+
+interface AppUpdaterPluginInterface {
+  canRequestPackageInstalls(): Promise<{ granted: boolean }>
+  openInstallPermissionSettings(): Promise<{ opened: boolean }>
+  cancelDownload(): Promise<{ cancelled: boolean }>
+  downloadAndInstall(options: {
+    url: string
+    version?: string
+  }): Promise<NativeUpdateInstallResult>
+  installDownloaded(options: { fileName: string }): Promise<NativeUpdateInstallResult>
+  addListener(
+    eventName: 'downloadProgress',
+    listenerFunc: (progress: NativeUpdateDownloadProgress) => void,
+  ): Promise<PluginListenerHandle>
+}
+
+const AppUpdater = registerPlugin<AppUpdaterPluginInterface>('AppUpdater')
+
+export function isNativeAppUpdaterAvailable(): boolean {
+  try {
+    return (
+      Capacitor.isNativePlatform() &&
+      Capacitor.getPlatform() === 'android' &&
+      Capacitor.isPluginAvailable('AppUpdater')
+    )
+  } catch {
+    return false
+  }
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+export async function downloadAndInstallUpdate(
+  url: string,
+  version: string | null | undefined,
+  onProgress?: (progress: NativeUpdateDownloadProgress) => void,
+): Promise<NativeUpdateInstallResult> {
+  if (!isNativeAppUpdaterAvailable()) {
+    throw new Error('当前环境不支持应用内自动安装，请使用浏览器下载 APK')
+  }
+
+  let listener: PluginListenerHandle | null = null
+  if (onProgress) {
+    listener = await AppUpdater.addListener('downloadProgress', onProgress)
+  }
+
+  try {
+    return await AppUpdater.downloadAndInstall({
+      url,
+      version: version || 'latest',
+    })
+  } finally {
+    if (listener) {
+      await listener.remove().catch(() => {})
+    }
+  }
+}
+
+export async function installDownloadedApk(fileName: string): Promise<NativeUpdateInstallResult> {
+  if (!isNativeAppUpdaterAvailable()) {
+    throw new Error('当前环境不支持应用内自动安装')
+  }
+  return await AppUpdater.installDownloaded({ fileName })
+}
+
+export async function openInstallPermissionSettings(): Promise<void> {
+  if (!isNativeAppUpdaterAvailable()) return
+  await AppUpdater.openInstallPermissionSettings()
+}
+
+export async function cancelAppUpdateDownload(): Promise<void> {
+  if (!isNativeAppUpdaterAvailable()) return
+  await AppUpdater.cancelDownload()
 }
 
 export async function checkForAppUpdate(): Promise<AppUpdateCheckResult> {

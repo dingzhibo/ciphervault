@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         // 必须在 super.onCreate 之前注册自定义原生插件
         registerPlugin(NativeBiometricPlugin.class);
         registerPlugin(NativeReminderPlugin.class);
+        registerPlugin(AppUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
 
         // 强制深色沉浸状态栏与导航栏，避免国产 ROM 日间模式覆盖成黑色状态栏文字
