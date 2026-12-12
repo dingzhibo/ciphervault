@@ -40,6 +40,13 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+.modal-safe-overlay {
+  padding-top: max(1rem, env(safe-area-inset-top, 0px));
+  padding-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+  padding-left: 1rem;
+  padding-right: 1rem;
+}
+
 /* 自定义暗黑滚动条 */
 ::-webkit-scrollbar {
   width: 6px;

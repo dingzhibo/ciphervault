@@ -38,7 +38,9 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           VITE_BUILD_COMMIT: ${{ github.sha }}
-        run: npm run build
+        run: |
+          export VITE_RELEASE_NOTES="$(git log -1 --pretty=%B)"
+          npm run build
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

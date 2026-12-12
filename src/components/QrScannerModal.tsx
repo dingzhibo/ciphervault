@@ -214,7 +214,7 @@ export function QrScannerModal({ onClose, onDetected }: QrScannerModalProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-md flex items-center justify-center modal-safe-overlay">
       <div className="w-full max-w-md rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800 bg-zinc-950/80">
           <div className="flex items-center gap-2">

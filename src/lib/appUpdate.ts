@@ -1,9 +1,22 @@
-export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.4.0'
+export const APP_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.5.1'
 export const BUILD_COMMIT = typeof __BUILD_COMMIT__ !== 'undefined' ? __BUILD_COMMIT__ : 'dev'
 
-const RELEASE_API_URL =
+export const STATIC_VERSION_MANIFEST_URL = 'https://dingzhibo.github.io/ciphervault/version.json'
+export const RELEASE_PAGE_URL =
+  'https://github.com/dingzhibo/ciphervault/releases/tag/android-latest'
+export const DIRECT_APK_DOWNLOAD_URL =
+  'https://github.com/dingzhibo/ciphervault/releases/download/android-latest/CipherVault-android.apk'
+const GITHUB_RELEASE_API_URL =
   'https://api.github.com/repos/dingzhibo/ciphervault/releases/tags/android-latest'
-const FALLBACK_RELEASE_PAGE = 'https://github.com/dingzhibo/ciphervault/releases/tag/android-latest'
+
+export interface StaticVersionManifest {
+  version: string
+  commit?: string
+  builtAt?: string
+  releaseNotes?: string
+  apkDownloadUrl?: string
+  releasePageUrl?: string
+}
 
 export interface AppUpdateCheckResult {
   currentVersion: string
@@ -14,11 +27,13 @@ export interface AppUpdateCheckResult {
   publishedAt: string | null
   releaseNotes: string
   apkDownloadUrl: string
+  releasePageUrl: string
   apkSizeMb: string | null
   hasUpdate: boolean
+  source: 'pages-manifest' | 'github-api'
 }
 
-function compareSemver(a: string, b: string): number {
+export function compareSemver(a: string, b: string): number {
   const pa = a.replace(/^v/i, '').split('.').map((n) => Number(n) || 0)
   const pb = b.replace(/^v/i, '').split('.').map((n) => Number(n) || 0)
   for (let i = 0; i < 3; i += 1) {
@@ -28,86 +43,150 @@ function compareSemver(a: string, b: string): number {
   return 0
 }
 
-export async function checkForAppUpdate(): Promise<AppUpdateCheckResult> {
+export function evaluateUpdateFromManifest(
+  manifest: StaticVersionManifest,
+  currentVersion: string = APP_VERSION,
+  currentCommit: string = BUILD_COMMIT,
+): AppUpdateCheckResult {
+  const latestVersion = manifest.version?.replace(/^v/i, '').trim() || null
+  const latestCommit = manifest.commit?.trim().slice(0, 7) || null
+  const normalizedCurrentCommit = currentCommit.trim().slice(0, 7)
+
+  let hasUpdate = false
+  if (latestVersion && compareSemver(latestVersion, currentVersion) > 0) {
+    hasUpdate = true
+  } else if (
+    latestVersion &&
+    compareSemver(latestVersion, currentVersion) === 0 &&
+    latestCommit &&
+    latestCommit !== 'dev' &&
+    normalizedCurrentCommit !== 'dev' &&
+    latestCommit !== normalizedCurrentCommit
+  ) {
+    hasUpdate = true
+  }
+
+  const titleSuffix = latestCommit ? ` (${latestCommit})` : ''
+  return {
+    currentVersion,
+    currentCommit: normalizedCurrentCommit,
+    latestTitle: `CipherVault Android v${latestVersion ?? currentVersion}${titleSuffix}`,
+    latestCommit,
+    latestVersion,
+    publishedAt: manifest.builtAt ?? null,
+    releaseNotes: manifest.releaseNotes?.trim() || '',
+    apkDownloadUrl: manifest.apkDownloadUrl || DIRECT_APK_DOWNLOAD_URL,
+    releasePageUrl: manifest.releasePageUrl || RELEASE_PAGE_URL,
+    apkSizeMb: null,
+    hasUpdate,
+    source: 'pages-manifest',
+  }
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit | undefined, timeoutMs: number) {
   const controller = new AbortController()
-  const timeout = window.setTimeout(() => controller.abort(), 8000)
-
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const resp = await fetch(RELEASE_API_URL, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-      },
-      signal: controller.signal,
-    })
-
-    if (resp.status === 404) {
-      throw new Error('尚未发布 Android Release，请等待云端 Build Android APK 构建完成')
-    }
-    if (!resp.ok) {
-      throw new Error(`检查更新失败（GitHub 返回 HTTP ${resp.status}）`)
-    }
-
-    const data = (await resp.json()) as {
-      name?: string
-      body?: string
-      published_at?: string
-      html_url?: string
-      assets?: Array<{
-        name?: string
-        browser_download_url?: string
-        size?: number
-      }>
-    }
-
-    const title = data.name || 'CipherVault Android 最新版'
-    const body = data.body || ''
-
-    const versionMatch = /v(\d+\.\d+\.\d+)/i.exec(`${title} ${body}`)
-    const latestVersion = versionMatch ? versionMatch[1] : null
-
-    const commitMatch = /\(([0-9a-f]{7,40})\)|Commit:\s*`?([0-9a-f]{7,40})`?/i.exec(
-      `${title}\n${body}`,
-    )
-    const latestCommit = (commitMatch?.[1] || commitMatch?.[2] || '').slice(0, 7) || null
-
-    const apkAsset = data.assets?.find((a) => a.name?.toLowerCase().endsWith('.apk'))
-    const apkDownloadUrl =
-      apkAsset?.browser_download_url || data.html_url || FALLBACK_RELEASE_PAGE
-    const apkSizeMb =
-      typeof apkAsset?.size === 'number' && apkAsset.size > 0
-        ? `${(apkAsset.size / (1024 * 1024)).toFixed(1)} MB`
-        : null
-
-    let hasUpdate = false
-    if (latestVersion && compareSemver(latestVersion, APP_VERSION) > 0) {
-      hasUpdate = true
-    } else if (
-      latestCommit &&
-      BUILD_COMMIT !== 'dev' &&
-      !BUILD_COMMIT.startsWith(latestCommit) &&
-      !latestCommit.startsWith(BUILD_COMMIT.slice(0, 7))
-    ) {
-      hasUpdate = true
-    }
-
-    return {
-      currentVersion: APP_VERSION,
-      currentCommit: BUILD_COMMIT.slice(0, 7),
-      latestTitle: title,
-      latestCommit,
-      latestVersion,
-      publishedAt: data.published_at ?? null,
-      releaseNotes: body,
-      apkDownloadUrl,
-      apkSizeMb,
-      hasUpdate,
-    }
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('连接 GitHub 超时，请检查网络后重试')
-    }
-    throw err instanceof Error ? err : new Error('检查更新失败')
+    return await fetch(url, { ...init, signal: controller.signal })
   } finally {
-    window.clearTimeout(timeout)
+    window.clearTimeout(timer)
+  }
+}
+
+async function fetchFromStaticManifest(): Promise<AppUpdateCheckResult> {
+  // 纯静态无预检 CORS GET 请求，零限流、永不触发 api.github.com HTTP 403
+  const resp = await fetchWithTimeout(
+    `${STATIC_VERSION_MANIFEST_URL}?t=${Date.now()}`,
+    undefined,
+    8000,
+  )
+  if (!resp.ok) {
+    throw new Error(`静态版本清单返回 HTTP ${resp.status}`)
+  }
+  const manifest = (await resp.json()) as Partial<StaticVersionManifest>
+  if (!manifest || typeof manifest.version !== 'string' || !manifest.version.trim()) {
+    throw new Error('静态版本清单格式无效')
+  }
+  return evaluateUpdateFromManifest(manifest as StaticVersionManifest)
+}
+
+async function fetchFromGitHubApiFallback(): Promise<AppUpdateCheckResult> {
+  const resp = await fetchWithTimeout(
+    GITHUB_RELEASE_API_URL,
+    { headers: { Accept: 'application/vnd.github+json' } },
+    8000,
+  )
+  if (resp.status === 403) {
+    throw new Error('GitHub API 匿名配额已用尽（HTTP 403），可直接点击下方链接前往 Releases 下载')
+  }
+  if (resp.status === 404) {
+    throw new Error('尚未发布 Android Release，请等待云端构建完成')
+  }
+  if (!resp.ok) {
+    throw new Error(`GitHub 接口返回 HTTP ${resp.status}`)
+  }
+
+  const data = (await resp.json()) as {
+    name?: string
+    body?: string
+    published_at?: string
+    html_url?: string
+    assets?: Array<{
+      name?: string
+      browser_download_url?: string
+      size?: number
+    }>
+  }
+
+  const title = data.name || 'CipherVault Android 最新版'
+  const body = data.body || ''
+  const versionMatch = /v(\d+\.\d+\.\d+)/i.exec(`${title} ${body}`)
+  const latestVersion = versionMatch ? versionMatch[1] : null
+  const commitMatch = /\(([0-9a-f]{7,40})\)|Commit:\s*`?([0-9a-f]{7,40})`?/i.exec(
+    `${title}\n${body}`,
+  )
+  const latestCommit = (commitMatch?.[1] || commitMatch?.[2] || '').slice(0, 7) || null
+  const apkAsset = data.assets?.find((a) => a.name?.toLowerCase().endsWith('.apk'))
+  const apkDownloadUrl =
+    apkAsset?.browser_download_url || data.html_url || DIRECT_APK_DOWNLOAD_URL
+  const apkSizeMb =
+    typeof apkAsset?.size === 'number' && apkAsset.size > 0
+      ? `${(apkAsset.size / (1024 * 1024)).toFixed(1)} MB`
+      : null
+
+  const evaluated = evaluateUpdateFromManifest({
+    version: latestVersion ?? APP_VERSION,
+    commit: latestCommit ?? undefined,
+    builtAt: data.published_at,
+    releaseNotes: body,
+    apkDownloadUrl,
+    releasePageUrl: data.html_url || RELEASE_PAGE_URL,
+  })
+
+  return {
+    ...evaluated,
+    latestTitle: title,
+    apkSizeMb,
+    source: 'github-api',
+  }
+}
+
+export async function checkForAppUpdate(): Promise<AppUpdateCheckResult> {
+  try {
+    return await fetchFromStaticManifest()
+  } catch (primaryErr) {
+    try {
+      return await fetchFromGitHubApiFallback()
+    } catch (fallbackErr) {
+      if (
+        (primaryErr instanceof DOMException && primaryErr.name === 'AbortError') ||
+        (fallbackErr instanceof DOMException && fallbackErr.name === 'AbortError')
+      ) {
+        throw new Error('连接更新服务器超时，请检查网络或点击下方手动前往 Releases 下载')
+      }
+      throw fallbackErr instanceof Error
+        ? fallbackErr
+        : new Error('检查更新失败，可点击下方链接手动前往 Releases 下载')
+    }
   }
 }

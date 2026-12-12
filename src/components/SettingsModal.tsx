@@ -32,6 +32,7 @@ import {
   APP_VERSION,
   BUILD_COMMIT,
   checkForAppUpdate,
+  RELEASE_PAGE_URL,
   type AppUpdateCheckResult,
 } from '../lib/appUpdate'
 import { isNativeReminderSupported } from '../lib/localNotify'
@@ -315,7 +316,7 @@ export function SettingsModal({
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center modal-safe-overlay overflow-y-auto">
       <div className="w-full max-w-xl rounded-2xl bg-zinc-900 border border-zinc-800 shadow-2xl overflow-hidden my-auto">
         <div className="flex items-center justify-between px-5 py-4 border-b border-zinc-800 bg-zinc-950/70">
           <div>
@@ -723,18 +724,29 @@ export function SettingsModal({
                     当前版本：v{APP_VERSION} ({BUILD_COMMIT})
                   </p>
                   <p className="text-[11px] text-zinc-500 mt-0.5">
-                    从 GitHub Releases 检查最新 Android APK 安装包（固定签名版可直接覆盖升级）
+                    通过无限制静态清单检测最新 Android APK（固定签名版可直接原地覆盖升级）
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={updateChecking}
-                  onClick={() => void handleCheckUpdate()}
-                  className="shrink-0 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-zinc-200 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
-                  {updateChecking ? '检查中...' : '检查新版 APK'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={updateChecking}
+                    onClick={() => void handleCheckUpdate()}
+                    className="px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-zinc-200 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${updateChecking ? 'animate-spin' : ''}`} />
+                    {updateChecking ? '检查中...' : '检查新版 APK'}
+                  </button>
+                  <a
+                    href={RELEASE_PAGE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-400 hover:text-zinc-200 inline-flex items-center gap-1 transition"
+                  >
+                    Releases
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
               </div>
 
               {updateError && (
