@@ -64,3 +64,10 @@ npm run build  # 生产构建输出至 dist/
 3. 进入 **Settings → Pages**，将 **Source** 改为 **GitHub Actions**，等待 1 分钟自动构建上线，即可获得永久免费 HTTPS 网址，手机与电脑同时登录即可全端加密同步！
 
 > **Supabase 免费版温馨提示**：如果连续 7 天没有任何数据库读写，免费项目会自动暂停休眠（数据安全保留，去后台点一下 Restore 即可恢复）。建议同时偶尔使用右上角 **「导出备份」** 保留一份离线 `.vault.json` 双保险。
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](./LICENSE) 开源。
+
