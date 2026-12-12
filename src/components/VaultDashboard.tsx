@@ -6,7 +6,10 @@ import {
   CloudAlert,
   CloudOff,
   Download,
+  FileSpreadsheet,
   Fingerprint,
+  LayoutGrid,
+  Link2,
   Lock,
   Plus,
   RefreshCw,
@@ -15,6 +18,7 @@ import {
   Settings,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Wand2,
   X,
 } from 'lucide-react'
@@ -30,7 +34,10 @@ import {
   sortEntries,
   summarizeReminders,
 } from '../lib/reminder'
+import { aggregateBindings, splitActiveAndTrash } from '../lib/vaultLifecycle'
 import { EntryCard } from './EntryCard'
+import { BindingsView } from './BindingsView'
+import { TrashView } from './TrashView'
 
 interface VaultDashboardProps {
   payload: VaultPayload
@@ -46,8 +53,12 @@ interface VaultDashboardProps {
   biometricEnabled: boolean
   onLock: () => void
   onOpenNewEntry: () => void
+  onOpenImportCsv: () => void
   onEditEntry: (entry: VaultEntry) => void
   onDeleteEntry: (id: string) => void
+  onRestoreEntry: (id: string) => void
+  onPermanentDeleteEntry: (id: string) => void
+  onEmptyTrash: () => void
   onTogglePin: (id: string) => void
   onCheckIn: (id: string) => void
   onOpenGenerator: () => void
@@ -82,8 +93,12 @@ export function VaultDashboard({
   biometricEnabled,
   onLock,
   onOpenNewEntry,
+  onOpenImportCsv,
   onEditEntry,
   onDeleteEntry,
+  onRestoreEntry,
+  onPermanentDeleteEntry,
+  onEmptyTrash,
   onTogglePin,
   onCheckIn,
   onOpenGenerator,
@@ -97,6 +112,7 @@ export function VaultDashboard({
   onLoadDemoEntries,
   onCopyText,
 }: VaultDashboardProps) {
+  const [activeView, setActiveView] = useState<'cards' | 'bindings' | 'trash'>('cards')
   const [searchQuery, setSearchQuery] = useState('')
   const [activeCategory, setActiveCategory] = useState<'all' | CategoryId>('all')
   const [onlyAttention, setOnlyAttention] = useState(false)
@@ -104,6 +120,15 @@ export function VaultDashboard({
   const [enablingBiometric, setEnablingBiometric] = useState(false)
   const [biometricStage, setBiometricStage] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+
+  const { activeEntries, trashEntries } = useMemo(
+    () => splitActiveAndTrash(payload.entries),
+    [payload.entries],
+  )
+  const bindingGroupCount = useMemo(
+    () => aggregateBindings(activeEntries).length,
+    [activeEntries],
+  )
 
   const handleQuickEnableBiometric = async () => {
     if (enablingBiometric) return
@@ -135,11 +160,11 @@ export function VaultDashboard({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
 
-  const summary = useMemo(() => summarizeReminders(payload.entries), [payload.entries])
+  const summary = useMemo(() => summarizeReminders(activeEntries), [activeEntries])
 
   const filteredEntries = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
-    const matched = payload.entries.filter((entry) => {
+    const matched = activeEntries.filter((entry) => {
       if (activeCategory !== 'all' && entry.category !== activeCategory) {
         return false
       }
@@ -150,28 +175,32 @@ export function VaultDashboard({
         }
       }
       if (!query) return true
+      const bindingMatch = (entry.bindings ?? []).some((b) =>
+        b.value.toLowerCase().includes(query),
+      )
       return (
         entry.title.toLowerCase().includes(query) ||
         entry.username.toLowerCase().includes(query) ||
         entry.url.toLowerCase().includes(query) ||
         entry.recoveryInfo.toLowerCase().includes(query) ||
-        entry.notes.toLowerCase().includes(query)
+        entry.notes.toLowerCase().includes(query) ||
+        bindingMatch
       )
     })
     return sortEntries(matched)
-  }, [payload.entries, searchQuery, activeCategory, onlyAttention])
+  }, [activeEntries, searchQuery, activeCategory, onlyAttention])
 
   const backupHint = useMemo(() => {
     const last = payload.settings.lastExportedAt
     if (!last) {
-      return { text: '尚未导出离线备份', needBackup: payload.entries.length > 0 }
+      return { text: '尚未导出离线备份', needBackup: activeEntries.length > 0 }
     }
     const days = Math.floor((Date.now() - new Date(last).getTime()) / (24 * 60 * 60 * 1000))
     if (days >= 7) {
       return { text: `距上次导出已 ${days} 天`, needBackup: true }
     }
     return { text: days === 0 ? '今日已导出加密备份' : `${days} 天前已备份`, needBackup: false }
-  }, [payload.settings.lastExportedAt, payload.entries.length])
+  }, [payload.settings.lastExportedAt, activeEntries.length])
 
   return (
     <div className="min-h-screen bg-[#09090B] bg-geek-grid flex flex-col">
@@ -478,138 +507,225 @@ export function VaultDashboard({
           </div>
         )}
 
-        {/* 搜索 + 分类筛选 + 新增工具栏 */}
-        <section className="space-y-3">
-          <div className="flex flex-col sm:flex-row gap-3">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜索平台名、账号、辅助邮箱、绑定手机尾号或备注...（按 / 快捷聚焦）"
-                className="w-full rounded-xl bg-zinc-900/90 border border-zinc-800 focus:border-emerald-500/70 focus:ring-2 focus:ring-emerald-500/15 pl-10 pr-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none transition"
-              />
-            </div>
+        {/* 视图切换标签：账号卡片 / 绑定反查 / 30 天回收站 */}
+        <section className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center rounded-xl bg-zinc-900/90 border border-zinc-800 p-1 gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveView('cards')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
+                activeView === 'cards'
+                  ? 'bg-zinc-800 text-zinc-100 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              账号卡片
+              <span className="font-mono text-[11px] text-zinc-500">{activeEntries.length}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('bindings')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
+                activeView === 'bindings'
+                  ? 'bg-zinc-800 text-emerald-300 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Link2 className="w-3.5 h-3.5" />
+              绑定反查
+              {bindingGroupCount > 0 && (
+                <span className="font-mono text-[11px] text-emerald-400/80">
+                  {bindingGroupCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveView('trash')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition cursor-pointer ${
+                activeView === 'trash'
+                  ? 'bg-zinc-800 text-amber-300 shadow-sm'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              回收站
+              {trashEntries.length > 0 && (
+                <span className="font-mono text-[11px] text-amber-400">
+                  {trashEntries.length}
+                </span>
+              )}
+            </button>
+          </div>
 
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenImportCsv}
+              className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 inline-flex items-center gap-1.5 transition cursor-pointer"
+              title="批量导入 Chrome / Edge / Bitwarden 导出的 CSV 密码"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+              导入 CSV
+            </button>
             <button
               type="button"
               onClick={onOpenNewEntry}
-              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-sm inline-flex items-center justify-center gap-1.5 shadow-[0_0_24px_rgba(16,185,129,0.2)] transition cursor-pointer shrink-0"
+              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 shadow-[0_0_24px_rgba(16,185,129,0.2)] transition cursor-pointer shrink-0"
             >
               <Plus className="w-4 h-4" />
               新增账号
             </button>
           </div>
+        </section>
 
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            <button
-              type="button"
-              onClick={() => setActiveCategory('all')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 border ${
-                activeCategory === 'all'
-                  ? 'bg-zinc-100 text-zinc-950 border-zinc-100'
-                  : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-              }`}
-            >
-              全部 ({payload.entries.length})
-            </button>
-            {CATEGORIES.map((cat) => {
-              const count = payload.entries.filter((e) => e.category === cat.id).length
-              return (
+        {activeView === 'bindings' ? (
+          <BindingsView
+            activeEntries={activeEntries}
+            onEditEntry={onEditEntry}
+            onCopyText={onCopyText}
+            onSwitchToCards={() => setActiveView('cards')}
+          />
+        ) : activeView === 'trash' ? (
+          <TrashView
+            trashEntries={trashEntries}
+            onRestoreEntry={onRestoreEntry}
+            onPermanentDeleteEntry={onPermanentDeleteEntry}
+            onEmptyTrash={onEmptyTrash}
+          />
+        ) : (
+          <>
+            {/* 搜索 + 分类筛选工具栏 */}
+            <section className="space-y-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-zinc-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜索平台名、账号、辅助邮箱、绑定手机尾号或备注...（按 / 快捷聚焦）"
+                  className="w-full rounded-xl bg-zinc-900/90 border border-zinc-800 focus:border-emerald-500/70 focus:ring-2 focus:ring-emerald-500/15 pl-10 pr-4 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-500 outline-none transition"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 overflow-x-auto pb-1">
                 <button
-                  key={cat.id}
                   type="button"
-                  onClick={() => setActiveCategory(cat.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 border inline-flex items-center gap-1.5 ${
-                    activeCategory === cat.id
-                      ? 'bg-zinc-800 text-zinc-100 border-zinc-600'
+                  onClick={() => setActiveCategory('all')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 border ${
+                    activeCategory === 'all'
+                      ? 'bg-zinc-100 text-zinc-950 border-zinc-100'
                       : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
                   }`}
                 >
-                  <span className={`w-1.5 h-1.5 rounded-full ${cat.dotClass}`} />
-                  {cat.label}
-                  {count > 0 && <span className="font-mono text-zinc-500">{count}</span>}
+                  全部 ({activeEntries.length})
                 </button>
-              )
-            })}
+                {CATEGORIES.map((cat) => {
+                  const count = activeEntries.filter((e) => e.category === cat.id).length
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setActiveCategory(cat.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 border inline-flex items-center gap-1.5 ${
+                        activeCategory === cat.id
+                          ? 'bg-zinc-800 text-zinc-100 border-zinc-600'
+                          : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${cat.dotClass}`} />
+                      {cat.label}
+                      {count > 0 && <span className="font-mono text-zinc-500">{count}</span>}
+                    </button>
+                  )
+                })}
 
-            <button
-              type="button"
-              onClick={() => setOnlyAttention((prev) => !prev)}
-              className={`ml-auto px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 border ${
-                onlyAttention
-                  ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                  : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
-              }`}
-            >
-              仅看需登录提醒
-            </button>
-          </div>
-        </section>
+                <button
+                  type="button"
+                  onClick={() => setOnlyAttention((prev) => !prev)}
+                  className={`ml-auto px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer shrink-0 border ${
+                    onlyAttention
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                      : 'bg-zinc-900/70 text-zinc-400 border-zinc-800 hover:text-zinc-200'
+                  }`}
+                >
+                  仅看需登录提醒
+                </button>
+              </div>
+            </section>
 
-        {/* 账号卡片列表 / 空态 */}
-        {payload.entries.length === 0 ? (
-          <section className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 px-6 py-14 text-center space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center mx-auto">
-              <ShieldCheck className="w-6 h-6 text-emerald-400" />
-            </div>
-            <div className="max-w-md mx-auto space-y-1.5">
-              <h2 className="text-base font-semibold text-zinc-100">你的加密保险箱已就绪</h2>
-              <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
-                把容易忘的 Google、QQ、GitHub 或小号密码、绑定邮箱和防回收周期录进来，所有数据仅在本地完成加密后再落盘
-                {cloudUserEmail ? '并自动同步至你的 Supabase 云库' : ''}。
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
-              <button
-                type="button"
-                onClick={onOpenNewEntry}
-                className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                录入第一个真实账号
-              </button>
-              <button
-                type="button"
-                onClick={() => void onLoadDemoEntries()}
-                className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-medium text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
-              >
-                <Wand2 className="w-4 h-4 text-emerald-400" />
-                填入 2 条示例体验数据（可随时删）
-              </button>
-            </div>
-          </section>
-        ) : filteredEntries.length === 0 ? (
-          <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 px-6 py-12 text-center space-y-2">
-            <p className="text-sm text-zinc-300">没有匹配当前筛选条件的账号</p>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery('')
-                setActiveCategory('all')
-                setOnlyAttention(false)
-              }}
-              className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
-            >
-              重置搜索与筛选条件
-            </button>
-          </section>
-        ) : (
-          <section className="grid grid-cols-1 md:grid-cols-2 gap-4 pb-10">
-            {filteredEntries.map((entry) => (
-              <EntryCard
-                key={entry.id}
-                entry={entry}
-                onEdit={onEditEntry}
-                onDelete={onDeleteEntry}
-                onTogglePin={onTogglePin}
-                onCheckIn={onCheckIn}
-                onCopyText={onCopyText}
-              />
-            ))}
-          </section>
+            {/* 账号卡片列表 / 空态 */}
+            {activeEntries.length === 0 ? (
+              <section className="rounded-2xl border border-dashed border-zinc-800 bg-zinc-900/40 px-6 py-14 text-center space-y-4">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center mx-auto">
+                  <ShieldCheck className="w-6 h-6 text-emerald-400" />
+                </div>
+                <div className="max-w-md mx-auto space-y-1.5">
+                  <h2 className="text-base font-semibold text-zinc-100">你的加密保险箱已就绪</h2>
+                  <p className="text-xs sm:text-sm text-zinc-400 leading-relaxed">
+                    把容易忘的 Google、QQ、GitHub 账号和 2FA 密钥录进来，或者直接导入 Chrome / Bitwarden 导出的 CSV 密码文件。
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={onOpenNewEntry}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    录入第一个真实账号
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenImportCsv}
+                    className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-medium text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                    批量导入 Chrome CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onLoadDemoEntries()}
+                    className="px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 font-medium text-xs inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <Wand2 className="w-4 h-4 text-emerald-400" />
+                    填入示例体验数据
+                  </button>
+                </div>
+              </section>
+            ) : filteredEntries.length === 0 ? (
+              <section className="rounded-2xl border border-zinc-800/80 bg-zinc-900/40 px-6 py-12 text-center space-y-2">
+                <p className="text-sm text-zinc-300">没有匹配当前筛选条件的账号</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('')
+                    setActiveCategory('all')
+                    setOnlyAttention(false)
+                  }}
+                  className="text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                >
+                  重置搜索与筛选条件
+                </button>
+              </section>
+            ) : (
+              <section className="grid grid-cols-1 md:grid-cols-2 gap-4 pb-10">
+                {filteredEntries.map((entry) => (
+                  <EntryCard
+                    key={entry.id}
+                    entry={entry}
+                    onEdit={onEditEntry}
+                    onDelete={onDeleteEntry}
+                    onTogglePin={onTogglePin}
+                    onCheckIn={onCheckIn}
+                    onCopyText={onCopyText}
+                  />
+                ))}
+              </section>
+            )}
+          </>
         )}
       </main>
     </div>

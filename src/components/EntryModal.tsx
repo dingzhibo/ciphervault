@@ -1,8 +1,12 @@
-import { useState } from 'react'
-import { Eye, EyeOff, Sparkles, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Eye, EyeOff, KeyRound, Link2, Plus, Sparkles, X } from 'lucide-react'
 import {
+  BINDING_TYPES,
+  BINDING_TYPE_MAP,
   CATEGORIES,
   REMIND_OPTIONS,
+  type AccountBinding,
+  type BindingType,
   type CategoryId,
   type VaultEntry,
 } from '../types/vault'
@@ -12,11 +16,16 @@ import {
   generateSecurePassword,
 } from '../lib/passwordGenerator'
 import { getTodayDateString } from '../lib/reminder'
+import { generateTotpCode, parseTotpInput } from '../lib/totp'
 
-export type EntryFormInput = Omit<VaultEntry, 'id' | 'createdAt' | 'updatedAt'>
+export type EntryFormInput = Omit<
+  VaultEntry,
+  'id' | 'createdAt' | 'updatedAt' | 'passwordHistory' | 'deletedAt'
+>
 
 interface EntryModalProps {
   initialEntry?: VaultEntry | null
+  reusableBindings?: AccountBinding[]
   onClose: () => void
   onSave: (data: EntryFormInput, editingId?: string) => Promise<void>
 }
@@ -34,12 +43,23 @@ const QUICK_PRESETS: Array<{
   { title: 'Apple ID', url: 'https://appleid.apple.com', category: 'other', remindDays: 90 },
 ]
 
-export function EntryModal({ initialEntry, onClose, onSave }: EntryModalProps) {
+export function EntryModal({
+  initialEntry,
+  reusableBindings = [],
+  onClose,
+  onSave,
+}: EntryModalProps) {
   const [title, setTitle] = useState(initialEntry?.title ?? '')
   const [url, setUrl] = useState(initialEntry?.url ?? '')
   const [username, setUsername] = useState(initialEntry?.username ?? '')
   const [password, setPassword] = useState(initialEntry?.password ?? '')
+  const [totpSecret, setTotpSecret] = useState(initialEntry?.totpSecret ?? '')
+  const [totpPreview, setTotpPreview] = useState<string | null>(null)
+  const [totpWarning, setTotpWarning] = useState<string | null>(null)
   const [category, setCategory] = useState<CategoryId>(initialEntry?.category ?? 'social')
+  const [bindings, setBindings] = useState<AccountBinding[]>(initialEntry?.bindings ?? [])
+  const [newBindingType, setNewBindingType] = useState<BindingType>('phone')
+  const [newBindingValue, setNewBindingValue] = useState('')
   const [recoveryInfo, setRecoveryInfo] = useState(initialEntry?.recoveryInfo ?? '')
   const [notes, setNotes] = useState(initialEntry?.notes ?? '')
   const [lastLoginAt, setLastLoginAt] = useState(
@@ -54,6 +74,33 @@ export function EntryModal({ initialEntry, onClose, onSave }: EntryModalProps) {
 
   const strength = evaluatePasswordStrength(password)
 
+  // 实时校验并预览 2FA 动态码，方便用户粘贴后立刻核对
+  useEffect(() => {
+    const trimmed = totpSecret.trim()
+    if (!trimmed) {
+      setTotpPreview(null)
+      setTotpWarning(null)
+      return
+    }
+    let active = true
+    void generateTotpCode(trimmed)
+      .then((res) => {
+        if (active) {
+          setTotpPreview(`${res.formattedCode}（${res.remainingSeconds}s）`)
+          setTotpWarning(null)
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setTotpPreview(null)
+          setTotpWarning(err instanceof Error ? err.message : '2FA 密钥无效')
+        }
+      })
+    return () => {
+      active = false
+    }
+  }, [totpSecret])
+
   const applyPreset = (preset: (typeof QUICK_PRESETS)[number]) => {
     setTitle(preset.title)
     setUrl(preset.url)
@@ -64,6 +111,27 @@ export function EntryModal({ initialEntry, onClose, onSave }: EntryModalProps) {
   const handleGenerate = () => {
     setPassword(generateSecurePassword(DEFAULT_GENERATOR_OPTIONS))
     setShowPassword(true)
+  }
+
+  const addBinding = (type: BindingType, value: string) => {
+    const trimmed = value.trim()
+    if (!trimmed) return
+    const exists = bindings.some(
+      (b) => b.type === type && b.value.toLowerCase() === trimmed.toLowerCase(),
+    )
+    if (!exists) {
+      setBindings((prev) => [...prev, { type, value: trimmed }])
+    }
+  }
+
+  const handleAddBindingClick = () => {
+    if (!newBindingValue.trim()) return
+    addBinding(newBindingType, newBindingValue)
+    setNewBindingValue('')
+  }
+
+  const removeBinding = (index: number) => {
+    setBindings((prev) => prev.filter((_, i) => i !== index))
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -80,6 +148,29 @@ export function EntryModal({ initialEntry, onClose, onSave }: EntryModalProps) {
       return
     }
 
+    const trimmedTotp = totpSecret.trim()
+    if (trimmedTotp) {
+      try {
+        parseTotpInput(trimmedTotp)
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '2FA 密钥格式无效')
+        return
+      }
+    }
+
+    // 若用户在绑定输入框里填了内容但忘点“添加”，自动一并收入
+    const finalBindings = [...bindings]
+    if (newBindingValue.trim()) {
+      const val = newBindingValue.trim()
+      if (
+        !finalBindings.some(
+          (b) => b.type === newBindingType && b.value.toLowerCase() === val.toLowerCase(),
+        )
+      ) {
+        finalBindings.push({ type: newBindingType, value: val })
+      }
+    }
+
     setSaving(true)
     try {
       await onSave(
@@ -88,7 +179,9 @@ export function EntryModal({ initialEntry, onClose, onSave }: EntryModalProps) {
           url: url.trim(),
           username: username.trim(),
           password,
+          totpSecret: trimmedTotp || undefined,
           category,
+          bindings: finalBindings.length > 0 ? finalBindings : undefined,
           recoveryInfo: recoveryInfo.trim(),
           notes: notes.trim(),
           lastLoginAt: lastLoginAt || getTodayDateString(),
@@ -114,7 +207,9 @@ export function EntryModal({ initialEntry, onClose, onSave }: EntryModalProps) {
               {initialEntry ? '编辑账号记录' : '新增加密账号'}
             </h2>
             <p className="text-xs text-zinc-500 mt-0.5">
-              保存后将立即在本地通过 AES-256-GCM 重新加密落盘
+              {initialEntry
+                ? '修改密码时会自动保留最近 5 次历史旧密码，防止改错丢失'
+                : '保存后将立即在本地通过 AES-256-GCM 加密落盘'}
             </p>
           </div>
           <button
@@ -246,6 +341,115 @@ export function EntryModal({ initialEntry, onClose, onSave }: EntryModalProps) {
             )}
           </div>
 
+          {/* 2FA TOTP 二步验证密钥 */}
+          <div className="space-y-1.5 rounded-xl bg-emerald-500/5 border border-emerald-500/20 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-emerald-300 inline-flex items-center gap-1.5">
+                <KeyRound className="w-3.5 h-3.5" />
+                2FA 动态验证码密钥（可选，支持 TOTP）
+              </label>
+              {totpPreview && (
+                <span className="text-xs font-mono font-semibold text-emerald-300">
+                  预览: {totpPreview}
+                </span>
+              )}
+            </div>
+            <input
+              type="text"
+              value={totpSecret}
+              onChange={(e) => setTotpSecret(e.target.value)}
+              placeholder="粘贴 Base32 密钥（如 JBSWY3DPEHPK3PXP）或 otpauth://totp/... 链接"
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 placeholder:font-sans outline-none"
+            />
+            {totpWarning && <p className="text-[11px] text-rose-400">{totpWarning}</p>}
+          </div>
+
+          {/* 结构化绑定媒介标签（用于按手机号/邮箱反查账号） */}
+          <div className="space-y-2.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 p-3.5">
+            <label className="text-xs font-medium text-zinc-300 inline-flex items-center gap-1.5">
+              <Link2 className="w-3.5 h-3.5 text-emerald-400" />
+              结构化绑定标签（换手机号 / 注销邮箱时可一键反查）
+            </label>
+
+            {bindings.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {bindings.map((b, idx) => {
+                  const meta = BINDING_TYPE_MAP[b.type] ?? BINDING_TYPE_MAP.other
+                  return (
+                    <span
+                      key={`${b.type}-${b.value}-${idx}`}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs border ${meta.badgeClass}`}
+                    >
+                      <span>{meta.label}:</span>
+                      <span className="font-mono">{b.value}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeBinding(idx)}
+                        className="hover:text-white cursor-pointer"
+                        title="移除此绑定标签"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <select
+                value={newBindingType}
+                onChange={(e) => setNewBindingType(e.target.value as BindingType)}
+                className="sm:w-32 rounded-xl bg-zinc-900 border border-zinc-800 px-2.5 py-2 text-xs text-zinc-100 outline-none shrink-0"
+              >
+                {BINDING_TYPES.map((bt) => (
+                  <option key={bt.id} value={bt.id}>
+                    {bt.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={newBindingValue}
+                onChange={(e) => setNewBindingValue(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    handleAddBindingClick()
+                  }
+                }}
+                placeholder={BINDING_TYPE_MAP[newBindingType].placeholder}
+                className="flex-1 rounded-xl bg-zinc-900 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 placeholder:font-sans outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleAddBindingClick}
+                className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-xs text-zinc-100 inline-flex items-center justify-center gap-1 cursor-pointer shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                添加
+              </button>
+            </div>
+
+            {reusableBindings.length > 0 && (
+              <div className="space-y-1 pt-0.5">
+                <span className="text-[11px] text-zinc-500">点选复用已有绑定媒介：</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {reusableBindings.slice(0, 8).map((rb, idx) => (
+                    <button
+                      key={`${rb.type}-${rb.value}-${idx}`}
+                      type="button"
+                      onClick={() => addBinding(rb.type, rb.value)}
+                      className="px-2 py-0.5 rounded-md bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] text-zinc-400 hover:text-zinc-200 transition cursor-pointer"
+                    >
+                      + {BINDING_TYPE_MAP[rb.type].label}: {rb.value}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* 防遗忘提醒区 */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 rounded-xl bg-zinc-950/60 border border-zinc-800/80 p-3.5">
             <div className="space-y-1.5">
@@ -276,13 +480,13 @@ export function EntryModal({ initialEntry, onClose, onSave }: EntryModalProps) {
 
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-zinc-300">
-              关联绑定与找回线索（最容易忘的信息）
+              补充找回线索（可选文本说明）
             </label>
             <input
               type="text"
               value={recoveryInfo}
               onChange={(e) => setRecoveryInfo(e.target.value)}
-              placeholder="如：绑定手机尾号 8821 / 辅助邮箱 abc@qq.com / 开启 Google 验证器"
+              placeholder="如：密保问题提示、特殊登录方式说明等"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none"
             />
           </div>
@@ -293,7 +497,7 @@ export function EntryModal({ initialEntry, onClose, onSave }: EntryModalProps) {
               rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="其他补充说明，如用途、子账号说明、密保提示等"
+              placeholder="其他补充说明，如用途、子账号说明等"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 focus:border-emerald-500/70 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none resize-none"
             />
           </div>
