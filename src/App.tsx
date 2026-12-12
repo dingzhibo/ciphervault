@@ -109,6 +109,8 @@ export function App() {
   const [cloudAuthOpen, setCloudAuthOpen] = useState(false)
   const [biometricAvailable, setBiometricAvailable] = useState(false)
   const [biometricBinding, setBiometricBinding] = useState<BiometricStatusInfo | null>(null)
+  const [biometricChecking, setBiometricChecking] = useState(true)
+  const [autoPromptBiometric, setAutoPromptBiometric] = useState(true)
   const [pinBinding, setPinBinding] = useState<PinBindingRecord | null>(() =>
     loadPinBinding(getPinScope(null)),
   )
@@ -131,7 +133,7 @@ export function App() {
 
   // 立即锁屏并彻底清空内存中的明文数据与主密码
   const lockVault = useCallback(
-    (reason?: string) => {
+    (reason?: string, options?: { manual?: boolean }) => {
       masterPasswordRef.current = null
       derivedSessionRef.current = null
       setPayload(null)
@@ -139,6 +141,7 @@ export function App() {
       setImportCsvOpen(false)
       setEditingEntry(null)
       setRemainingLockSeconds(null)
+      setAutoPromptBiometric(!options?.manual)
       if (clipboardTimerRef.current !== null) {
         window.clearTimeout(clipboardTimerRef.current)
         clipboardTimerRef.current = null
@@ -264,8 +267,12 @@ export function App() {
   // 当云账号作用域变化时，加载对应作用域的本机指纹与 PIN 绑定
   useEffect(() => {
     let active = true
+    setBiometricChecking(true)
     void loadBiometricStatus(currentBiometricScope).then((info) => {
-      if (active) setBiometricBinding(info)
+      if (active) {
+        setBiometricBinding(info)
+        setBiometricChecking(false)
+      }
     })
     setPinBinding(loadPinBinding(currentPinScope))
     return () => {
@@ -1103,12 +1110,12 @@ export function App() {
           hasLocalMigrationCandidate={localLegacyVaultExists}
           biometricAvailable={biometricAvailable}
           biometricEnabled={biometricBinding !== null}
+          biometricChecking={biometricChecking}
+          autoPromptBiometric={autoPromptBiometric}
           pinEnabled={pinBinding !== null}
           pinRemainingAttempts={
             pinBinding ? Math.max(0, pinBinding.maxAttempts - pinBinding.failedAttempts) : 0
           }
-          fingerprint={fingerprint}
-          lastUpdatedAt={envelope?.updatedAt ?? null}
           onOpenCloudAuth={() => setCloudAuthOpen(true)}
           onCloudSignOut={handleCloudSignOut}
           onRetryCloudFetch={async () => {
@@ -1135,7 +1142,7 @@ export function App() {
           biometricAvailable={biometricAvailable}
           biometricBinding={biometricBinding}
           pinBinding={pinBinding}
-          onLock={() => lockVault('保险箱已锁定，内存明文已清空')}
+          onLock={() => lockVault('保险箱已锁定，内存明文已清空', { manual: true })}
           onOpenNewEntry={() => {
             setEditingEntry(null)
             setEntryModalOpen(true)

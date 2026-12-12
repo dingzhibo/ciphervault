@@ -128,7 +128,7 @@ public class NativeBiometricPlugin extends Plugin {
                     ? subtitle
                     : "使用手机安全芯片离线解锁 CipherVault"
             )
-            .setNegativeButtonText("改用密码")
+            .setNegativeButtonText("取消")
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             .build();
     }
@@ -139,7 +139,7 @@ public class NativeBiometricPlugin extends Plugin {
             errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
             errorCode == BiometricPrompt.ERROR_CANCELED
         ) {
-            return "已取消指纹 / 面容验证，可重试或改用密码";
+            return "已取消指纹 / 面容验证，可重试或切换登录方式";
         }
         if (
             errorCode == BiometricPrompt.ERROR_LOCKOUT ||
