@@ -1,0 +1,19 @@
+{
+  "name": "CipherVault — 零知识加密密码箱",
+  "short_name": "CipherVault",
+  "description": "纯前端零知识加密密码保险箱，支持 2FA、防回收登录打卡、换号迁移清单与断网离线查密。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#09090B",
+  "theme_color": "#09090B",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

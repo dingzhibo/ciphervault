@@ -1,0 +1,9 @@
+{
+  "version": "3.2.0",
+  "commit": "release",
+  "builtAt": "2026-12-19T11:55:46.693Z",
+  "releaseNotes": "CipherVault v3.2.0",
+  "apkDownloadUrl": "https://github.com/dingzhibo/ciphervault/releases/download/v3.2.0/CipherVault-android.apk",
+  "releasePageUrl": "https://github.com/dingzhibo/ciphervault/releases/tag/v3.2.0",
+  "apkSha256": "558ee30d01e0ac43c1c391787baf232f2b27653fa2d4aeeb298c153913ba2267"
+}
