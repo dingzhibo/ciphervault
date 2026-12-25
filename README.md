@@ -1,8 +1,8 @@
 # CipherVault
 
-**端到端零知识加密密码保险箱（Web / PWA · Android · Chrome / Edge 扩展）**
+**端到端零知识加密密码保险箱（Web / PWA · Windows / macOS / Linux 桌面端 · Android · Chrome / Edge / Firefox 扩展）**
 
-> 本仓库仅用于托管 CipherVault **官方编译客户端、浏览器扩展安装包、版本校验摘要（SHA-256）及问题反馈**，不包含源代码。  
+> 本仓库仅用于托管 CipherVault **全平台官方编译客户端、浏览器扩展安装包、版本校验摘要（SHA-256）及问题反馈**，不包含源代码。  
 > **官网介绍页**：[中文](https://dingzhibo.github.io/ciphervault/home.html) · [English](https://dingzhibo.github.io/ciphervault/home.html?lang=en)
 
 ---
@@ -12,14 +12,22 @@
 | 平台 | 下载 / 访问方式 |
 | :--- | :--- |
 | **产品官网（中 / 英）** | https://dingzhibo.github.io/ciphervault/home.html |
-| **Web / PWA 网页版** | https://dingzhibo.github.io/ciphervault/ |
+| **Web / PWA 网页版（含 iOS Safari）** | https://dingzhibo.github.io/ciphervault/ |
+| **Windows 原生桌面端（NSIS `.exe`）** | [直接下载最新版 CipherVault-windows-x64-setup.exe](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-windows-x64-setup.exe) |
+| **macOS 原生桌面端（Apple Silicon `.dmg`）** | [直接下载最新版 CipherVault-macos-aarch64.dmg](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-macos-aarch64.dmg) |
+| **Linux 原生桌面端（`.AppImage`）** | [直接下载最新版 CipherVault-linux-x64.AppImage](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-linux-x64.AppImage) |
 | **Android 原生客户端（APK）** | [直接下载最新版 CipherVault-android.apk](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-android.apk) |
-| **Chrome / Edge 浏览器扩展（ZIP）** | [直接下载最新版 CipherVault-chrome-edge-extension.zip](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-chrome-edge-extension.zip) |
+| **Chrome / Edge MV3 扩展（ZIP · 含侧边栏）** | [直接下载最新版 CipherVault-chrome-edge-extension.zip](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-chrome-edge-extension.zip) |
+| **Firefox MV3 扩展（ZIP · 含侧边栏）** | [直接下载最新版 CipherVault-firefox-extension.zip](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-firefox-extension.zip) |
 | **全部历史版本与 SHA-256 摘要** | https://github.com/dingzhibo/ciphervault/releases |
 
 ---
 
-## 核心特性（v3.6）
+## 核心特性（v3.7）
+
+- **全平台 6 端原生客户端 + 浏览器持久侧边栏**：
+  - **Windows / macOS / Linux 原生桌面客户端（Tauri v2，约 8–10 MB）**：独立隔离运行环境（不受浏览器清缓存或恶意扩展干扰）、系统托盘常驻、托盘一键急锁清空内存、单实例防多开，Windows / macOS 支持系统级原生防截屏保护（`set_content_protected`），打开即享三栏工作台；
+  - **Chrome / Edge & Firefox MV3 双浏览器扩展**：新增持久侧边栏（Chrome/Edge `Side Panel` · `Alt+Shift+V`、Firefox 原生 `sidebar_action`），切换标签页自动追踪匹配站点账号且点击网页不关闭。
 
 - **多端无感同步与三路自动合并**：
   - Web / PWA 与 Chrome / Edge 扩展在打开、解锁与切回前台时自动静默拉取云端最新密文（断网优雅降级不阻塞使用）；
@@ -51,17 +59,21 @@
 | `Alt + Shift + L` | 一键填充当前网站匹配的账号与密码 |
 | `Alt + Shift + G` | 在当前网页密码框直接生成并填入 16 位强密码（自动双框同填） |
 | `Alt + Shift + X` | 全局一键急锁扩展保险箱并清空内存会话密钥 |
-| `↑ / ↓`、`Enter`、`Alt + U / P / T` | 在扩展弹窗内全键盘切换条目、填充或复制账号 / 密码 / 2FA |
+| `Alt + Shift + V` | 打开浏览器持久侧边栏（失焦不关闭，自动追踪当前标签页） |
+| `↑ / ↓`、`Enter`、`Alt + U / P / T` | 在扩展弹窗 / 侧边栏内全键盘切换条目、填充或复制账号 / 密码 / 2FA |
 
 ---
 
-## 浏览器扩展安装指引
+## 桌面客户端与浏览器扩展安装指引
 
-1. 下载最新 [CipherVault-chrome-edge-extension.zip](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-chrome-edge-extension.zip) 并解压到本地固定文件夹；
-2. 打开 `chrome://extensions` 或 `edge://extensions`，开启右上角 **「开发者模式」**；
-3. 点击 **「加载已解压的扩展程序」**，选择刚刚解压的文件夹即可完成安装。
+- **Windows / macOS / Linux 原生桌面端**：前往上方链接下载对应平台安装包并核对 `.sha256` 校验值；首次运行未签名包时，Windows 若提示 SmartScreen 请点「更多信息 → 仍要运行」，macOS 请右键应用选「打开」或在「系统设置 → 隐私与安全性」中放行，Linux 请赋予 AppImage 可执行权限（`chmod +x`）后直接运行。
+- **Chrome / Edge 扩展**：
+  1. 下载最新 [CipherVault-chrome-edge-extension.zip](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-chrome-edge-extension.zip) 并解压到本地固定文件夹；
+  2. 打开 `chrome://extensions` 或 `edge://extensions`，开启右上角 **「开发者模式」**；
+  3. 点击 **「加载已解压的扩展程序」**，选择刚刚解压的文件夹即可完成安装。
+- **Firefox 扩展**：下载最新 [CipherVault-firefox-extension.zip](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-firefox-extension.zip)，在地址栏打开 `about:debugging#/runtime/this-firefox` 临时加载测试，或通过 Mozilla AMO 自签名长期安装。
 
-> 提示：可在 [Releases](https://github.com/dingzhibo/ciphervault/releases) 页面核对 `.apk.sha256` 与 `.zip.sha256` 文件校验下载完整性；Android 应用内更新也会在拉起安装前强制校验 APK SHA-256 摘要。
+> 提示：可在 [Releases](https://github.com/dingzhibo/ciphervault/releases) 页面核对全部 6 个平台安装包的 `.sha256` 校验摘要；Android 应用内更新也会在拉起安装前强制校验 APK SHA-256 摘要。
 
 ---
 
