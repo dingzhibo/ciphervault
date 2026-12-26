@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta http-equiv="Content-Security-Policy" content="default-src &#39;self&#39;; script-src &#39;self&#39;; style-src &#39;self&#39; &#39;unsafe-inline&#39;; img-src &#39;self&#39; data: blob:; media-src &#39;self&#39; blob:; font-src &#39;self&#39; data:; worker-src &#39;self&#39;; connect-src &#39;self&#39; ipc: http://ipc.localhost https://ipc.localhost https://*.supabase.co wss://*.supabase.co https://dingzhibo.github.io https://api.github.com https://api.pwnedpasswords.com https://vvjjxxhffcftsraearln.supabase.co wss://vvjjxxhffcftsraearln.supabase.co; object-src &#39;none&#39;; base-uri &#39;self&#39;; form-action &#39;self&#39;" />
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="theme-color" content="#09090B" />
+    <title>CipherVault 用户协议 — CipherVault</title>
+    <meta name="description" content="使用条款、零知识责任边界与软件许可说明 — 重要提示：使用 CipherVault 前请务必理解零知识加密特性——你的「保险箱主密码」不会上传至任何服务器。一旦遗忘主密码，开发者无法找回或重置你的密文数据；请务必牢记主密码并定期导出离线加密备份。" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; }
+      body {
+        margin: 0;
+        background: #09090b;
+        color: #e4e4e7;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        line-height: 1.75;
+        -webkit-font-smoothing: antialiased;
+      }
+      a { color: #34d399; text-decoration: none; }
+      a:hover { color: #6ee7b7; text-decoration: underline; }
+      .topbar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        background: rgba(9, 9, 11, 0.9);
+        backdrop-filter: blur(12px);
+        border-bottom: 1px solid #27272a;
+      }
+      .topbar-inner {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 14px 20px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        color: #f4f4f5;
+        font-weight: 700;
+        font-size: 16px;
+        text-decoration: none;
+      }
+      .brand-icon {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        background: rgba(16, 185, 129, 0.12);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .nav-links {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 14px;
+        font-size: 13px;
+      }
+      .nav-links a { color: #a1a1aa; }
+      .nav-links a:hover { color: #f4f4f5; text-decoration: none; }
+      .lang-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 5px 11px;
+        border-radius: 999px;
+        background: #18181b;
+        border: 1px solid #3f3f46;
+        color: #e4e4e7 !important;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .lang-pill:hover { border-color: #10b981; color: #6ee7b7 !important; }
+      .cta-btn {
+        display: inline-flex;
+        align-items: center;
+        padding: 7px 14px;
+        border-radius: 10px;
+        background: #10b981;
+        color: #09090b !important;
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .cta-btn:hover { background: #34d399; text-decoration: none; }
+      .container {
+        max-width: 920px;
+        margin: 0 auto;
+        padding: 36px 20px 72px;
+      }
+      .hero {
+        margin-bottom: 24px;
+      }
+      .meta-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-bottom: 12px;
+        font-size: 12px;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      }
+      .badge {
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: rgba(16, 185, 129, 0.12);
+        border: 1px solid rgba(16, 185, 129, 0.3);
+        color: #6ee7b7;
+      }
+      .badge-muted {
+        padding: 4px 10px;
+        border-radius: 999px;
+        background: #18181b;
+        border: 1px solid #27272a;
+        color: #a1a1aa;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 30px;
+        line-height: 1.25;
+        color: #fafafa;
+        letter-spacing: -0.02em;
+      }
+      .subtitle {
+        margin: 0;
+        color: #a1a1aa;
+        font-size: 15px;
+      }
+      .summary {
+        margin: 22px 0;
+        padding: 16px 18px;
+        border-radius: 16px;
+        background: rgba(16, 185, 129, 0.08);
+        border: 1px solid rgba(16, 185, 129, 0.28);
+        color: #d1fae5;
+        font-size: 14px;
+      }
+      .toc {
+        margin-bottom: 24px;
+        padding: 16px 20px;
+        border-radius: 16px;
+        background: #111114;
+        border: 1px solid #27272a;
+      }
+      .toc-title {
+        margin: 0 0 10px;
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: #71717a;
+      }
+      .toc ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 6px 16px;
+        font-size: 13px;
+      }
+      .card {
+        margin-bottom: 18px;
+        padding: 22px 24px;
+        border-radius: 18px;
+        background: #111114;
+        border: 1px solid #27272a;
+      }
+      .card h2 {
+        margin: 0 0 12px;
+        font-size: 18px;
+        color: #f4f4f5;
+      }
+      .card p {
+        margin: 0 0 12px;
+        font-size: 14px;
+        color: #d4d4d8;
+      }
+      .card p:last-child { margin-bottom: 0; }
+      .bullets {
+        margin: 8px 0 0;
+        padding-left: 20px;
+        font-size: 14px;
+        color: #d4d4d8;
+      }
+      .bullets li { margin-bottom: 8px; }
+      .bullets li:last-child { margin-bottom: 0; }
+      .table-wrap {
+        margin-top: 12px;
+        overflow-x: auto;
+        border-radius: 12px;
+        border: 1px solid #27272a;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+        text-align: left;
+      }
+      th, td {
+        padding: 11px 14px;
+        border-bottom: 1px solid #27272a;
+        vertical-align: top;
+      }
+      th {
+        background: #18181b;
+        color: #f4f4f5;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      tr:last-child td { border-bottom: none; }
+      td { color: #d4d4d8; }
+      footer {
+        margin-top: 40px;
+        padding-top: 22px;
+        border-top: 1px solid #27272a;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 13px;
+        color: #71717a;
+      }
+      .footer-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 16px;
+      }
+      @media (max-width: 640px) {
+        h1 { font-size: 24px; }
+        .card { padding: 18px 16px; }
+      }
+      @media (prefers-color-scheme: light) {
+        :root { color-scheme: light; }
+        body { background: #f3f5f8; color: #0f172a; }
+        a { color: #047857; }
+        .topbar { background: rgba(243, 245, 248, 0.92); border-bottom-color: #e2e8f0; }
+        .brand { color: #0f172a; }
+        .brand-icon { background: rgba(5, 150, 105, 0.12); border-color: rgba(5, 150, 105, 0.28); }
+        .nav-links a { color: #475569; }
+        .nav-links a:hover { color: #0f172a; }
+        .nav-links a.lang-pill { background: #ffffff; border-color: #cbd5e1; color: #334155; }
+        .nav-links a.cta-btn { background: #059669; color: #ffffff; }
+        .badge { background: rgba(5, 150, 105, 0.12); border-color: rgba(5, 150, 105, 0.3); color: #047857; }
+        .badge-muted { background: #ffffff; border-color: #e2e8f0; color: #475569; }
+        h1 { color: #0f172a; }
+        .subtitle { color: #475569; }
+        .summary { background: rgba(5, 150, 105, 0.08); border-color: rgba(5, 150, 105, 0.25); color: #065f46; }
+        .toc, .card { background: #ffffff; border-color: #e2e8f0; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
+        .toc-title { color: #64748b; }
+        .card h2 { color: #0f172a; }
+        .card p, .bullets, td { color: #334155; }
+        .table-wrap { border-color: #e2e8f0; }
+        th { background: #f8fafc; color: #0f172a; }
+        th, td { border-bottom-color: #e2e8f0; }
+        footer { border-top-color: #e2e8f0; color: #64748b; }
+      }
+    </style>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="./home.html">
+          <span class="brand-icon" aria-hidden="true">
+            <img src="./icon.svg" alt="" width="18" height="18" />
+          </span>
+          <span>CipherVault</span>
+        </a>
+        <nav class="nav-links" aria-label="法律文档导航">
+          <a href="./home.html">产品官网</a>
+          <a href="./privacy.html">隐私政策</a>
+          <a class="lang-pill" href="./terms-en.html">English</a>
+          <a href="https://github.com/dingzhibo/ciphervault/releases" target="_blank" rel="noopener noreferrer">官方下载</a>
+          <a class="cta-btn" href="./?app=1">打开 Web 保险箱</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container">
+      <div class="hero">
+        <div class="meta-row">
+          <span class="badge">生效日期：2026-12-21</span>
+          <span class="badge-muted">文档版本：v3.4.0</span>
+          <span class="badge-muted">Zero-Knowledge</span>
+        </div>
+        <h1>CipherVault 用户协议</h1>
+        <p class="subtitle">使用条款、零知识责任边界与软件许可说明</p>
+      </div>
+
+      <div class="summary">重要提示：使用 CipherVault 前请务必理解零知识加密特性——你的「保险箱主密码」不会上传至任何服务器。一旦遗忘主密码，开发者无法找回或重置你的密文数据；请务必牢记主密码并定期导出离线加密备份。</div>
+
+      <nav class="toc" aria-label="目录导航">
+        <p class="toc-title">目录导航</p>
+        <ul>
+          <li><a href="#acceptance">一、协议确认与服务性质</a></li>
+          <li><a href="#master-password">二、双密码架构与主密码不可找回声明（请重点阅读）</a></li>
+          <li><a href="#backup-duty">三、用户数据备份责任与云服务边界</a></li>
+          <li><a href="#acceptable-use">四、合法合规使用规范</a></li>
+          <li><a href="#ip-license">五、知识产权与专有软件许可（保留所有权利）</a></li>
+          <li><a href="#disclaimer">六、免责声明与责任限制</a></li>
+          <li><a href="#changes">七、协议变更、终止与适用法律</a></li>
+        </ul>
+      </nav>
+
+      <section id="acceptance" class="card">
+        <h2>一、协议确认与服务性质</h2>
+        <p>欢迎使用 CipherVault（包括网页版、Android 客户端及 Chrome / Edge 浏览器扩展）。当你创建本地保险箱、注册/登录云同步账号或继续使用本软件时，即表示你已阅读、理解并同意遵守本用户协议及《CipherVault 隐私政策》。</p>
+        <p>CipherVault 是一款面向个人用户的免费零知识密码管理工具，提供官方编译的多端客户端与基础离线、加密云同步能力，不包含商业广告或强制付费墙。</p>
+        
+        
+      </section>
+
+      <section id="master-password" class="card">
+        <h2>二、双密码架构与主密码不可找回声明（请重点阅读）</h2>
+        <p>CipherVault 采用双层隔离架构，请你务必区分以下两套密码的不同职责：</p>
+        <ul class="bullets">
+          <li>保险箱主密码（本地派生加密密钥）：唯一能够解密你所有账号密码与 2FA 密钥的凭证。主密码永不离开你的设备，任何人（包括开发者与云服务提供商）均无法帮你找回或重置。</li>
+          <li>云同步账号登录密码（Supabase Auth）：仅用于验证云端同步身份。在登录弹窗中点击「忘记云登录密码」只会重置邮箱登录密码，不会修改你的本地保险箱主密码；找回后仍须输入原保险箱主密码才能解密云端密文。</li>
+          <li>快捷解锁风险提示：启用指纹 / 面容或 6 位 PIN 快捷解锁后，请注意妥善保管已解锁设备并避免将解锁设备借给他人；更换主密码时本机旧快捷绑定会自动失效。</li>
+        </ul>
+        
+      </section>
+
+      <section id="backup-duty" class="card">
+        <h2>三、用户数据备份责任与云服务边界</h2>
+        <p>尽管 CipherVault 提供了端到端加密云同步、本地待同步暂存队列、乐观锁多端冲突合并与 30 天回收站，但你仍应对重要凭据承担最终备份责任：</p>
+        <ul class="bullets">
+          <li>定期备份建议：请定期使用「导出加密备份（.vault.json）」并将文件保存在 U 盘、私有网盘或其他独立介质中，并可导出「紧急救援卡」手写记录线索（救援卡不含主密码明文）。</li>
+          <li>免费云基础设施说明：官方公共演示/个人免费托管环境依赖 Supabase 免费方案与 GitHub Pages/Releases，可能受免费配额、连续 7 天无读写自动休眠或跨境网络波动影响；如遇云端短暂不可用，你仍可随时离线解锁本机缓存并导出加密备份。</li>
+          <li>明文 JSON / CSV 迁移注意：使用明文 JSON 或 CSV 导入/导出迁移功能时，明文文件可能被系统或其他软件扫描读取，迁移完成后请立即彻底删除（Android 端对导出目录的明文文件提供 5 分钟自动覆写清扫，如需长期留存请优先选用独立口令加密 JSON 或 .vault.json）。</li>
+        </ul>
+        
+      </section>
+
+      <section id="acceptable-use" class="card">
+        <h2>四、合法合规使用规范</h2>
+        <p>你承诺仅将 CipherVault 用于合法合规的个人账号凭据管理与安全防护用途，不得实施以下行为：</p>
+        <ul class="bullets">
+          <li>对公共托管云接口发起恶意高频请求、暴力撞库、拒绝服务攻击（DDoS）或绕过 RLS 行级安全隔离的未授权探测；</li>
+          <li>利用本软件存储、传播违法违规信息或协助非法入侵他人账号与信息系统；</li>
+          <li>冒用 CipherVault 官方名义分发植入恶意代码的篡改安装包或扩展包（建议始终通过官方 GitHub Releases 核对 SHA-256 摘要）。</li>
+        </ul>
+        
+      </section>
+
+      <section id="ip-license" class="card">
+        <h2>五、知识产权与专有软件许可（保留所有权利）</h2>
+        <p>CipherVault 及其源代码、界面设计、构建产物与文档的知识产权均归版权所有者所有（All Rights Reserved）。我们授予你一项有限的、非独占的、不可转让的个人使用许可，允许你通过官方发布渠道下载并使用编译后的网页版、Android 客户端与浏览器扩展。</p>
+        <p>未经版权所有者书面授权，不得复制、公开传播、出售、反编译、逆向工程本软件或以 CipherVault 名义二次分发篡改安装包。你对你自己存储在保险箱中的全部个人数据始终拥有 100% 所有权，并可随时导出迁出。</p>
+        
+        
+      </section>
+
+      <section id="disclaimer" class="card">
+        <h2>六、免责声明与责任限制</h2>
+        <p>CipherVault 按「现状（AS IS）」免费提供，不附带任何明示或暗示的担保（包括但不限于适销性、特定用途适用性或绝对不中断、零缺陷的保证）。</p>
+        <p>在适用法律允许的最大范围内，因以下情形导致的任何直接或间接数据丢失、账号无法登录或财产损失，开发者不承担赔偿责任：</p>
+        <ul class="bullets">
+          <li>用户遗忘保险箱主密码且未保存有效备份；</li>
+          <li>用户设备感染木马/键盘记录器、浏览器恶意扩展窃密、手机已 Root/越狱或设备丢失导致的凭据泄露；</li>
+          <li>用户清除浏览器站点数据、卸载应用前未同步或未导出离线备份导致的数据丢失；</li>
+          <li>第三方基础服务（Supabase、GitHub、网络运营商）故障、政策变更或不可抗力导致的同步中断。</li>
+        </ul>
+        
+      </section>
+
+      <section id="changes" class="card">
+        <h2>七、协议变更、终止与适用法律</h2>
+        <p>我们保留根据产品演进与法律法规变化修订本协议的权利。修订后的协议将在官网独立页面（terms.html）与应用内同步更新；如你不同意修订内容，可随时导出个人数据、注销云账号并停止使用。</p>
+        <p>本协议的订立、执行与解释适用中华人民共和国法律。如发生争议，双方应先通过官方反馈渠道（GitHub Issues）友好协商解决。</p>
+        
+        
+      </section>
+
+      <footer>
+        <span>CipherVault · 零知识加密密码保险箱 · 保留所有权利</span>
+        <div class="footer-links">
+          <a href="./home.html">产品官网</a>
+          <a href="./privacy.html">隐私政策</a>
+          <a href="./terms.html">用户协议</a>
+          <a href="./terms-en.html">English</a>
+          <a href="https://github.com/dingzhibo/ciphervault/issues" target="_blank" rel="noopener noreferrer">反馈与安全报告</a>
+        </div>
+      </footer>
+    </main>
+  </body>
+</html>
