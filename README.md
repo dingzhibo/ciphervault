@@ -18,7 +18,7 @@
 | **Linux 原生桌面端（`.AppImage`）** | [直接下载最新版 CipherVault-linux-x64.AppImage](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-linux-x64.AppImage) |
 | **Android 原生客户端（APK）** | [直接下载最新版 CipherVault-android.apk](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-android.apk) |
 | **Chrome / Edge MV3 扩展（ZIP · 含侧边栏）** | [直接下载最新版 CipherVault-chrome-edge-extension.zip](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-chrome-edge-extension.zip) |
-| **Firefox MV3 扩展（ZIP · 含侧边栏）** | [直接下载最新版 CipherVault-firefox-extension.zip](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-firefox-extension.zip) |
+| **Firefox 官方签名扩展（`.xpi` · 含侧边栏）** | [直接下载最新版 CipherVault-firefox-extension.xpi](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-firefox-extension.xpi)（[未签名 ZIP 备份](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-firefox-extension.zip)） |
 | **全部历史版本与 SHA-256 摘要** | https://github.com/dingzhibo/ciphervault/releases |
 
 ---
@@ -71,7 +71,7 @@
   1. 下载最新 [CipherVault-chrome-edge-extension.zip](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-chrome-edge-extension.zip) 并解压到本地固定文件夹；
   2. 打开 `chrome://extensions` 或 `edge://extensions`，开启右上角 **「开发者模式」**；
   3. 点击 **「加载已解压的扩展程序」**，选择刚刚解压的文件夹即可完成安装。
-- **Firefox 扩展**：下载最新 [CipherVault-firefox-extension.zip](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-firefox-extension.zip)，在地址栏打开 `about:debugging#/runtime/this-firefox` 临时加载测试，或通过 Mozilla AMO 自签名长期安装。
+- **Firefox 扩展（Mozilla AMO 官方签名 `.xpi`）**：直接下载最新 [CipherVault-firefox-extension.xpi](https://github.com/dingzhibo/ciphervault/releases/latest/download/CipherVault-firefox-extension.xpi)，拖入 Firefox 浏览器窗口即可**一键永久安装**（同时提供未签名 `.zip` 备份）。
 
 > 提示：可在 [Releases](https://github.com/dingzhibo/ciphervault/releases) 页面核对全部 6 个平台安装包的 `.sha256` 校验摘要；Android 应用内更新也会在拉起安装前强制校验 APK SHA-256 摘要。
 
