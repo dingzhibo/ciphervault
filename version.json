@@ -1,0 +1,21 @@
+{
+  "version": "3.10.0",
+  "commit": "a88235d",
+  "builtAt": "2026-12-29T11:36:36.658Z",
+  "releaseNotes": "CipherVault v3.10.0",
+  "apkDownloadUrl": "https://github.com/dingzhibo/ciphervault/releases/download/v3.10.0/CipherVault-android.apk",
+  "windowsDownloadUrl": "https://github.com/dingzhibo/ciphervault/releases/download/v3.10.0/CipherVault-windows-x64-setup.exe",
+  "macosDownloadUrl": "https://github.com/dingzhibo/ciphervault/releases/download/v3.10.0/CipherVault-macos-aarch64.dmg",
+  "linuxDownloadUrl": "https://github.com/dingzhibo/ciphervault/releases/download/v3.10.0/CipherVault-linux-x64.AppImage",
+  "chromeExtDownloadUrl": "https://github.com/dingzhibo/ciphervault/releases/download/v3.10.0/CipherVault-chrome-edge-extension.zip",
+  "firefoxExtDownloadUrl": "https://github.com/dingzhibo/ciphervault/releases/download/v3.10.0/CipherVault-firefox-extension.zip",
+  "firefoxXpiDownloadUrl": "https://github.com/dingzhibo/ciphervault/releases/download/v3.10.0/CipherVault-firefox-extension.xpi",
+  "releasePageUrl": "https://github.com/dingzhibo/ciphervault/releases/tag/v3.10.0",
+  "apkSha256": "aec9e07624b956f58338c548306c3d00e5e0af0aefbc9679124f968880bcafe8",
+  "windowsSha256": "d243a8f1dec53aaa8f84ef05fa471a67db8b03602c32fbecb01927280f4d53ee",
+  "macosSha256": "6de8ac0bed11bb89cd28222c7d4b1b7aca63a67a3def06f79288c6c0344222c8",
+  "linuxSha256": "31e9f25d8f6169cd27cf443facf36232f95a47dd890b007adcda375cacc1b098",
+  "chromeExtSha256": "afba4e149b5b97cc0ef5689234017daa3cf6605309c3c99e3019fc8e821ac140",
+  "firefoxExtSha256": "dbd6cebf19de7c4d0b6feb8afb9f84d75cae62938111e29cb09963c5623aba8e",
+  "firefoxXpiSha256": "cf6d3cfe7ddad639934e771c6e14f56012c68344ffd50e3bc9a6a74b4d0186a2"
+}
